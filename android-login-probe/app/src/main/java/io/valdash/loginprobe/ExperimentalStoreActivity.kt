@@ -330,6 +330,7 @@ class ExperimentalStoreActivity : Activity() {
         val shard = currentShard()
         stateText.text = "개인 상점 API 요청 중 (" + shard.uppercase(Locale.ROOT) + ")"
         executor.execute {
+            var step = "ACCOUNT"
             try {
                 var id = puuid
                 var jwt = entitlements
@@ -343,6 +344,7 @@ class ExperimentalStoreActivity : Activity() {
                     puuid = id
                 }
                 if (jwt == null) {
+                    step = "ENTITLEMENT"
                     jwt = getJson(
                         "https://entitlements.auth.riotgames.com/api/token/v1",
                         method = "POST", token = token
@@ -350,10 +352,12 @@ class ExperimentalStoreActivity : Activity() {
                     if (jwt.isBlank()) throw StoreFailure("NO_ENTITLEMENT")
                     entitlements = jwt
                 }
+                step = "CLIENT_VERSION"
                 val version = getJson("https://valorant-api.com/v1/version")
                     .getJSONObject("data").getString("riotClientVersion")
                 if (version.isBlank()) throw StoreFailure("NO_CLIENT_VERSION")
                 // Read-only request to an unofficial VALORANT client endpoint.
+                step = "STOREFRONT"
                 val storefront = getJson("https://pd." + shard + ".a.pvp.net/store/v3/storefront/" + id,
                     method = "POST", token = token, entitlement = jwt, version = version)
                 val layout = storefront.optJSONObject("SkinsPanelLayout")
@@ -404,7 +408,7 @@ class ExperimentalStoreActivity : Activity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     working = false
                     reload.isEnabled = accessToken != null
-                    stateText.text = "상점 연동 실패: " + failure.category +
+                    stateText.text = "연동 실패: " + step + " / " + failure.category +
                         (if (failure.status != 0) " (" + failure.status + ")" else "")
                     results.removeAllViews()
                     results.addView(label(
@@ -417,7 +421,7 @@ class ExperimentalStoreActivity : Activity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     working = false
                     reload.isEnabled = accessToken != null
-                    stateText.text = "상점 연동 실패: NETWORK_OR_SCHEMA_ERROR"
+                    stateText.text = "연동 실패: " + step + " / NETWORK_OR_SCHEMA_ERROR"
                     results.removeAllViews()
                 }
             }
