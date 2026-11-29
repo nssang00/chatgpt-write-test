@@ -62,6 +62,7 @@ class CatalogActivity : Activity() {
     private lateinit var empty: TextView
     private lateinit var retry: Button
     private lateinit var storePanel: LinearLayout
+    private lateinit var headerPanel: LinearLayout
     private lateinit var tabs: List<Button>
     private var active = Tab.CATALOG
     private var loading = false
@@ -109,7 +110,7 @@ class CatalogActivity : Activity() {
         brand.addView(t("SKIN COMPANION", 10f, muted))
         top.addView(brand, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         top.addView(Button(this).apply {
-            text = "Riot 로그인"
+            text = "Riot 계정"
             textSize = 11f
             isAllCaps = false
             setTextColor(this@CatalogActivity.text)
@@ -118,7 +119,7 @@ class CatalogActivity : Activity() {
         }, LinearLayout.LayoutParams(d(112), d(44)))
         root.addView(top)
 
-        val header = LinearLayout(this).apply {
+        headerPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = shape(panel, 16, border)
             setPadding(d(14), d(12), d(14), d(12))
@@ -133,24 +134,24 @@ class CatalogActivity : Activity() {
             background = shape(Color.rgb(64, 35, 46), 8)
             setPadding(d(8), d(4), d(8), d(4))
         })
-        header.addView(line)
-        header.addView(t(
+        headerPanel.addView(line)
+        headerPanel.addView(t(
             "실제 상점 4개와 VP 가격은 아직 표시할 수 없어요. 계정 관리 사이트 로그인과 상점 API 권한은 별개입니다.",
             12f, muted
         ).apply { setPadding(0, d(7), 0, 0) })
-        root.addView(header, LinearLayout.LayoutParams(-1, -2).apply { topMargin = d(13) })
+        root.addView(headerPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = d(10) })
 
         val tabRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, d(14), 0, d(10))
         }
-        tabs = listOf("스킨 도감", "관심 스킨", "내 상점").mapIndexed { i, title ->
+        tabs = listOf("도감", "관심 스킨", "내 상점").mapIndexed { i, title ->
             Button(this).apply {
                 text = title
-                textSize = 12f
+                textSize = 11.5f
                 isAllCaps = false
                 setOnClickListener { setTab(Tab.values()[i]) }
-                tabRow.addView(this, LinearLayout.LayoutParams(0, d(43), 1f).apply {
+                tabRow.addView(this, LinearLayout.LayoutParams(0, d(41), 1f).apply {
                     if (i > 0) leftMargin = d(6)
                 })
             }
@@ -217,29 +218,52 @@ class CatalogActivity : Activity() {
 
         storePanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.TOP
             background = shape(panel, 16, border)
-            setPadding(d(22), d(24), d(22), d(24))
+            setPadding(d(17), d(18), d(17), d(18))
         }
-        storePanel.addView(t("아직 연결되지 않았어요", 18f, text, true).apply {
-            gravity = Gravity.CENTER
+        val statusLine = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+        }
+        statusLine.addView(t("내 일일 상점", 17f, text, true),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        statusLine.addView(t("미연동", 10.5f, accent, true).apply {
+            background = shape(Color.rgb(64, 35, 46), 8)
+            setPadding(d(9), d(4), d(9), d(4))
+        })
+        storePanel.addView(statusLine)
+        storePanel.addView(t("아직 개인 상점 데이터를 조회할 수 없습니다.", 13f, text, true).apply {
+            setPadding(0, d(14), 0, d(7))
         })
         storePanel.addView(t(
-            "Riot 계정 관리 페이지 로그인은 성공했지만, 실제 개인 상점 오퍼에 접근할 수 있는 승인된 API가 없습니다.\n\n이 화면에는 임의의 스킨이나 VP 가격을 표시하지 않습니다.",
-            13f, muted
+            "Riot 계정 페이지 로그인과 VALORANT 상점 API 접근 권한은 별개예요. 현재 앱에는 상점 데이터를 받을 수 있는 승인된 연동 수단이 없습니다.",
+            12f, muted
+        ))
+        storePanel.addView(t(
+            "• 실제 오늘의 스킨 4개: 확인 불가\n• VP 가격 · 남은 시간: 확인 불가\n• 임의의 상점 정보는 표시하지 않음",
+            11.5f, muted
         ).apply {
-            gravity = Gravity.CENTER
-            setPadding(d(4), d(12), d(4), d(12))
+            setPadding(0, d(15), 0, d(16))
+            setLineSpacing(d(2).toFloat(), 1f)
         })
         storePanel.addView(Button(this).apply {
-            text = "공개 도감으로 돌아가기"
+            text = "공개 스킨 도감 보기"
             isAllCaps = false
-            textSize = 13f
+            textSize = 12.5f
             setTextColor(Color.WHITE)
             background = shape(accent, 12)
             setOnClickListener { setTab(Tab.CATALOG) }
-        }, LinearLayout.LayoutParams(-1, d(48)))
-        body.addView(storePanel, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        }, LinearLayout.LayoutParams(-1, d(45)))
+        storePanel.addView(t(
+            "공개 도감은 내 계정 상점과 관계없는 스킨 정보입니다.",
+            10f, muted
+        ).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, d(11), 0, 0)
+        })
+        body.addView(storePanel,
+            android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
         summary = t("공개 스킨 데이터: valorant-api.com  ·  내 기기에만 저장", 10.5f, muted)
         summary.gravity = Gravity.CENTER
@@ -257,6 +281,8 @@ class CatalogActivity : Activity() {
             button.setTextColor(if (selected) Color.WHITE else muted)
         }
         val isStore = tab == Tab.STORE
+        headerPanel.visibility = if (isStore) View.GONE else View.VISIBLE
+        summary.visibility = if (isStore) View.GONE else View.VISIBLE
         search.visibility = if (isStore) View.GONE else View.VISIBLE
         counter.visibility = if (isStore) View.GONE else View.VISIBLE
         retry.visibility = if (isStore) View.GONE else View.VISIBLE
