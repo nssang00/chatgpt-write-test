@@ -112,7 +112,7 @@ class CatalogActivity : Activity() {
             text = "Riot 로그인"
             textSize = 11f
             isAllCaps = false
-            setTextColor(text)
+            setTextColor(this@CatalogActivity.text)
             background = shape(panelSoft, 12, border)
             setOnClickListener { startActivity(Intent(this@CatalogActivity, MainActivity::class.java)) }
         }, LinearLayout.LayoutParams(d(112), d(44)))
@@ -159,9 +159,9 @@ class CatalogActivity : Activity() {
 
         search = EditText(this).apply {
             hint = "스킨 이름 검색"
-            singleLine = true
+            setSingleLine(true)
             textSize = 14f
-            setTextColor(text)
+            setTextColor(this@CatalogActivity.text)
             setHintTextColor(muted)
             background = shape(panelSoft, 12, border)
             setPadding(d(13), 0, d(12), 0)
@@ -186,7 +186,7 @@ class CatalogActivity : Activity() {
             text = "새로고침"
             textSize = 11f
             isAllCaps = false
-            setTextColor(text)
+            setTextColor(this@CatalogActivity.text)
             background = shape(panelSoft, 10)
             setOnClickListener { loadCatalogue() }
         }
