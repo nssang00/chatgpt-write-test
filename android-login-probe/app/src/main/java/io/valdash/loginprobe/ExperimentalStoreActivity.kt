@@ -110,7 +110,23 @@ class ExperimentalStoreActivity : Activity() {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         regionSpinner = Spinner(this)
         val regions = arrayOf("한국 (kr)", "아시아 (ap)", "북미 (na)", "유럽 (eu)")
-        regionSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, regions)
+        regionSpinner.adapter = object : ArrayAdapter<String>(
+            this, android.R.layout.simple_spinner_item, regions
+        ) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val item = super.getView(position, convertView, parent) as TextView
+                item.setTextColor(Color.WHITE)
+                item.textSize = 14f
+                return item
+            }
+            override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val item = super.getDropDownView(position, convertView, parent) as TextView
+                item.setTextColor(Color.BLACK)
+                item.setBackgroundColor(Color.WHITE)
+                return item
+            }
+        }
+        regionSpinner.background = panelBg(panel)
         row.addView(regionSpinner, LinearLayout.LayoutParams(0, d(46), 1f))
         row.addView(action("연결 시작") { startWithConsent() },
             LinearLayout.LayoutParams(d(118), d(45)))
