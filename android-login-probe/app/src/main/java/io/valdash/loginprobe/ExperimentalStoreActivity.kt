@@ -64,6 +64,7 @@ class ExperimentalStoreActivity : Activity() {
     private var riotId: String = ""
     private var expiresAt: Long = 0L
     private var working = false
+    private var lastSafeDiagnostic = "NOT_ATTEMPTED"
 
     private data class Offer(val id: String, val name: String, val image: String?, val vp: Int?)
     private data class Store(val offers: List<Offer>, val remaining: Int?)
@@ -124,6 +125,17 @@ class ExperimentalStoreActivity : Activity() {
             topMargin = d(14)
             bottomMargin = d(8)
         })
+        root.addView(action("안전한 오류 코드 복사") {
+            val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText(
+                "VAL DASH OAuth 진단", "VAL_DASH_v1.3.1: " + lastSafeDiagnostic
+            ))
+            android.widget.Toast.makeText(
+                this, "오류 코드만 복사했습니다.", android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }, LinearLayout.LayoutParams(-1, d(40)).apply { bottomMargin = d(10) })
+
         val scroll = ScrollView(this)
         results = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -181,6 +193,7 @@ class ExperimentalStoreActivity : Activity() {
         if (working) return
         clearMemory()
         authConsumed = false
+        lastSafeDiagnostic = "AUTH_PAGE_STARTED"
         nonce = issueNonce()
         results.removeAllViews()
         working = true
@@ -254,19 +267,54 @@ class ExperimentalStoreActivity : Activity() {
         if (token.isNullOrBlank() || token.length > 8192) {
             authConsumed = true
             working = false
-            stateText.text = if (fields.containsKey("error")) "Riot 인증 거절 또는 취소"
-                else "완료 주소 감지, 액세스 토큰 없음 (연동 불가)"
+            // OAuth error identifiers are not secrets, but arbitrary provider text/URLs may be.
+            // Only render a known code, never error_description or redirect URL.
+            val errorCode = fields["error"] ?: uri.getQueryParameter("error")
+            val category = safeOauthError(errorCode)
+            lastSafeDiagnostic = "AUTH_CALLBACK/" + category
+            stateText.text = if (errorCode != null) {
+                "Riot 인증 오류: " + category + "\n" + oauthErrorHint(category)
+            } else {
+                "인증 완료 주소 도착, 유효한 액세스 토큰 없음 (NO_ACCESS_TOKEN)"
+            }
             dismissWebView()
             return true
         }
         authConsumed = true
         accessToken = token
+        lastSafeDiagnostic = "TOKEN_RECEIVED"
         val seconds = fields["expires_in"]?.toLongOrNull()?.coerceIn(60, 86400) ?: 1800L
         expiresAt = System.currentTimeMillis() + seconds * 1000L
         dismissWebView()
         stateText.text = "Riot 인증 결과 수신 · 계정/Entitlements 확인 중"
         loadStore()
         return true
+    }
+
+    /** Do not expose arbitrary OAuth response fields or redirect fragments. */
+    private fun safeOauthError(raw: String?): String {
+        val value = raw?.trim()?.lowercase(Locale.ROOT) ?: return "unknown"
+        return when (value) {
+            "access_denied", "invalid_client", "unauthorized_client",
+            "invalid_request", "invalid_scope", "login_required",
+            "interaction_required", "consent_required",
+            "unsupported_response_type", "temporarily_unavailable",
+            "server_error" -> value
+            else -> "other"
+        }
+    }
+
+    private fun oauthErrorHint(category: String): String = when (category) {
+        "access_denied" -> "권한 거부 또는 사용자 취소 가능성. 이것만으로 원인을 확정할 수 없습니다."
+        "invalid_client", "unauthorized_client" ->
+            "현재 OAuth 클라이언트의 사용 권한이 승인되지 않았을 가능성이 있습니다."
+        "invalid_request", "invalid_scope", "unsupported_response_type" ->
+            "OAuth 인증 요청 구성이나 허용된 범위를 확인해야 합니다."
+        "login_required", "interaction_required", "consent_required" ->
+            "추가 로그인 또는 사용자 승인 절차가 필요할 수 있습니다."
+        "server_error", "temporarily_unavailable" ->
+            "라이엇 인증 서버에서 요청을 처리하지 못했을 수 있습니다."
+        else -> "오류 종류를 특정할 수 없습니다. 계정 정보가 틀렸다고 단정하지 마세요."
     }
 
     private fun dismissWebView() {

@@ -71,3 +71,10 @@ APK에서 확인된 순서: WebView -> auth.riotgames.com/authorize -> playvalor
 - 동작은 실제 Riot 계정에서 검증되지 않았습니다. API의 401/403 또는 형식 변경이 발생하면 실패 상태와 코드만 표시합니다.
 - 지역은 사용자가 KR/AP/NA/EU 중 직접 선택합니다. 실제 계정 지역이 다르면 오류가 날 수 있습니다.
 - 앱을 종료하면 메모리의 토큰 참조를 폐기합니다. Riot WebView 쿠키가 시스템 WebView 저장소에 남을 수 있으며 기존 'Riot 계정' 화면의 로그인 데이터 초기화 기능을 이용할 수 있습니다.
+
+## v1.3.1 OAuth 실패 원인 구분
+- 기존 'Riot 인증 거절 또는 취소' 표시를 정확한 OAuth 오류 범주로 구분합니다. `access_denied`, `invalid_client`, `unauthorized_client` 등 **허용된 오류 코드만** 보입니다.
+- 오류의 실제 원문 `error_description`, URL, URL fragment, 토큰, 쿠키는 화면/클립보드/로그에 기록하지 않습니다.
+- **안전한 오류 코드 복사** 버튼에는 단계/허용된 OAuth 오류 코드만 저장됩니다.
+- `access_denied`는 사용자 취소와 권한 거부를 추가 정보 없이 구분할 수 없으며, `invalid_client`라고 해서 GO VAL에 문제가 있다는 뜻은 아닙니다.
+- 공식 제3자 RSO에는 Riot의 Production 승인이 필요합니다. 이 실험은 승인된 OAuth 연동이 아니며 실제 상점 조회가 검증된 버전도 아닙니다.
