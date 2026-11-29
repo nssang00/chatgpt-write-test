@@ -1,17 +1,28 @@
 package io.valdash.loginprobe
 
 import android.app.Activity
+import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
+import android.util.LruCache
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
+import android.content.Context
+import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
+import android.widget.ListView
 import android.widget.TextView
 import org.json.JSONObject
 import java.net.URL
@@ -19,186 +30,446 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 
-/** Public skins only. Neither Riot login session nor personal store API is accessed. */
+/**
+ * Public skin catalogue and local favourites; not a personal VALORANT storefront.
+ * No Riot session/cookie/token transfer or internal game API calls.
+ */
 class CatalogActivity : Activity() {
-    private data class Skin(val id: String, val name: String, val icon: String?)
-    private val executor = Executors.newFixedThreadPool(4)
-    private val picked = mutableSetOf<String>()
-    private var skins = emptyList<Skin>()
-    private var pickedOnly = false
-    private var renderId = 0
-    private lateinit var resultArea: LinearLayout
-    private lateinit var searchBox: EditText
-    private lateinit var status: TextView
+    private data class Skin(val id: String, val name: String, val imageUrl: String?)
+    private enum class Tab { CATALOG, SAVED, STORE }
+
+    private val bg = Color.rgb(10, 16, 29)
+    private val panel = Color.rgb(22, 32, 49)
+    private val panelSoft = Color.rgb(29, 40, 57)
+    private val text = Color.rgb(239, 244, 250)
+    private val muted = Color.rgb(156, 171, 189)
+    private val accent = Color.rgb(255, 70, 85)
+    private val border = Color.rgb(49, 64, 83)
+
+    private val work = Executors.newFixedThreadPool(4)
+    private val memory = object : LruCache<String, Bitmap>(6 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.byteCount / 1024).coerceAtLeast(1)
+    }
+    private val saved = mutableSetOf<String>()
+    private val all = mutableListOf<Skin>()
+    private val visible = mutableListOf<Skin>()
+    private lateinit var adapter: SkinAdapter
+    private lateinit var list: ListView
+    private lateinit var search: EditText
+    private lateinit var counter: TextView
+    private lateinit var summary: TextView
+    private lateinit var empty: TextView
+    private lateinit var retry: Button
+    private lateinit var storePanel: LinearLayout
+    private lateinit var tabs: List<Button>
+    private var active = Tab.CATALOG
+    private var loading = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        picked.addAll(getSharedPreferences("skin_selection", MODE_PRIVATE)
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
+        saved.addAll(getSharedPreferences("skin_selection", MODE_PRIVATE)
             .getStringSet("selected", emptySet()) ?: emptySet())
+        buildScreen()
+        loadCatalogue()
+    }
+
+    private fun shape(color: Int, r: Int = 14, stroke: Int? = null): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = d(r).toFloat()
+            if (stroke != null) setStroke(d(1), stroke)
+        }
+
+    private fun t(value: String, size: Float, color: Int = text, bold: Boolean = false): TextView =
+        TextView(this).apply {
+            this.text = value
+            textSize = size
+            setTextColor(color)
+            if (bold) setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            includeFontPadding = true
+        }
+
+    private fun buildScreen() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(bg)
+            setPadding(d(16), d(10), d(16), d(8))
         }
         setContentView(root)
-        root.addView(TextView(this).apply {
-            text = "VAL DASH · 공개 스킨 도감"
-            textSize = 21f
-            setTextColor(Color.BLACK)
-        })
-        root.addView(TextView(this).apply {
-            text = "이 목록은 실제 내 일일 상점이 아닙니다. Riot 계정 사이트 로그인만으로 개인 상점 접근 권한이 부여되지 않습니다. VP 가격도 아직 조회할 수 없습니다."
-            textSize = 13f
-            setTextColor(Color.rgb(142, 44, 36))
-            setPadding(0, dp(8), 0, dp(8))
-        })
-        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tabs.addView(Button(this).apply {
-            text = "전체 도감"
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { pickedOnly = false; render() }
-        })
-        tabs.addView(Button(this).apply {
-            text = "내 수동 목록"
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { pickedOnly = true; render() }
-        })
-        root.addView(tabs)
-        searchBox = EditText(this).apply {
-            hint = "스킨 이름 검색"
-            setSingleLine(true)
-            textSize = 14f
+
+        val top = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL
         }
-        root.addView(searchBox)
-        searchBox.addTextChangedListener(object : TextWatcher {
+        val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        brand.addView(t("VAL DASH", 22f, text, true))
+        brand.addView(t("SKIN COMPANION", 10f, muted))
+        top.addView(brand, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(Button(this).apply {
+            text = "Riot 로그인"
+            textSize = 11f
+            isAllCaps = false
+            setTextColor(text)
+            background = shape(panelSoft, 12, border)
+            setOnClickListener { startActivity(Intent(this@CatalogActivity, MainActivity::class.java)) }
+        }, LinearLayout.LayoutParams(d(112), d(44)))
+        root.addView(top)
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = shape(panel, 16, border)
+            setPadding(d(14), d(12), d(14), d(12))
+        }
+        val line = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+        }
+        line.addView(t("오늘의 상점", 15f, text, true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        line.addView(t("연동 대기", 11f, accent, true).apply {
+            background = shape(Color.rgb(64, 35, 46), 8)
+            setPadding(d(8), d(4), d(8), d(4))
+        })
+        header.addView(line)
+        header.addView(t(
+            "실제 상점 4개와 VP 가격은 아직 표시할 수 없어요. 계정 관리 사이트 로그인과 상점 API 권한은 별개입니다.",
+            12f, muted
+        ).apply { setPadding(0, d(7), 0, 0) })
+        root.addView(header, LinearLayout.LayoutParams(-1, -2).apply { topMargin = d(13) })
+
+        val tabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, d(14), 0, d(10))
+        }
+        tabs = listOf("스킨 도감", "관심 스킨", "내 상점").mapIndexed { i, title ->
+            Button(this).apply {
+                text = title
+                textSize = 12f
+                isAllCaps = false
+                setOnClickListener { setTab(Tab.values()[i]) }
+                tabRow.addView(this, LinearLayout.LayoutParams(0, d(43), 1f).apply {
+                    if (i > 0) leftMargin = d(6)
+                })
+            }
+        }
+        root.addView(tabRow)
+
+        search = EditText(this).apply {
+            hint = "스킨 이름 검색"
+            singleLine = true
+            textSize = 14f
+            setTextColor(text)
+            setHintTextColor(muted)
+            background = shape(panelSoft, 12, border)
+            setPadding(d(13), 0, d(12), 0)
+        }
+        root.addView(search, LinearLayout.LayoutParams(-1, d(46)))
+        search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { render() }
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                updateList()
+            }
             override fun afterTextChanged(s: Editable?) {}
         })
-        status = TextView(this).apply { text = "공개 스킨 정보 로딩 중..." }
-        root.addView(status)
-        resultArea = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(ScrollView(this).apply { addView(resultArea) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        fetchSkins()
+
+        val countRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, d(9), 0, d(5))
+        }
+        counter = t("도감을 불러오는 중...", 12f, muted)
+        countRow.addView(counter, LinearLayout.LayoutParams(0, -2, 1f))
+        retry = Button(this).apply {
+            text = "새로고침"
+            textSize = 11f
+            isAllCaps = false
+            setTextColor(text)
+            background = shape(panelSoft, 10)
+            setOnClickListener { loadCatalogue() }
+        }
+        countRow.addView(retry, LinearLayout.LayoutParams(d(82), d(36)))
+        root.addView(countRow)
+
+        val body = android.widget.FrameLayout(this)
+        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        adapter = SkinAdapter()
+        list = ListView(this).apply {
+            adapter = this@CatalogActivity.adapter
+            divider = null
+            dividerHeight = d(7)
+            setBackgroundColor(bg)
+            clipToPadding = false
+            setPadding(0, d(4), 0, d(6))
+            cacheColorHint = bg
+        }
+        body.addView(list, android.widget.FrameLayout.LayoutParams(-1, -1))
+
+        empty = t("스킨을 불러오는 중...", 13f, muted).apply {
+            gravity = Gravity.CENTER
+            setPadding(d(22), d(20), d(22), d(20))
+        }
+        body.addView(empty, android.widget.FrameLayout.LayoutParams(-1, -1))
+        list.emptyView = empty
+
+        storePanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = shape(panel, 16, border)
+            setPadding(d(22), d(24), d(22), d(24))
+        }
+        storePanel.addView(t("아직 연결되지 않았어요", 18f, text, true).apply {
+            gravity = Gravity.CENTER
+        })
+        storePanel.addView(t(
+            "Riot 계정 관리 페이지 로그인은 성공했지만, 실제 개인 상점 오퍼에 접근할 수 있는 승인된 API가 없습니다.\n\n이 화면에는 임의의 스킨이나 VP 가격을 표시하지 않습니다.",
+            13f, muted
+        ).apply {
+            gravity = Gravity.CENTER
+            setPadding(d(4), d(12), d(4), d(12))
+        })
+        storePanel.addView(Button(this).apply {
+            text = "공개 도감으로 돌아가기"
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            background = shape(accent, 12)
+            setOnClickListener { setTab(Tab.CATALOG) }
+        }, LinearLayout.LayoutParams(-1, d(48)))
+        body.addView(storePanel, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+
+        summary = t("공개 스킨 데이터: valorant-api.com  ·  내 기기에만 저장", 10.5f, muted)
+        summary.gravity = Gravity.CENTER
+        root.addView(summary, LinearLayout.LayoutParams(-1, d(30)))
+
+        setTab(Tab.CATALOG)
     }
 
-    private fun fetchSkins() {
-        executor.execute {
+    private fun setTab(tab: Tab) {
+        active = tab
+        for ((index, button) in tabs.withIndex()) {
+            val selected = index == tab.ordinal
+            button.background = shape(if (selected) accent else panelSoft, 11,
+                if (selected) null else border)
+            button.setTextColor(if (selected) Color.WHITE else muted)
+        }
+        val isStore = tab == Tab.STORE
+        search.visibility = if (isStore) View.GONE else View.VISIBLE
+        counter.visibility = if (isStore) View.GONE else View.VISIBLE
+        retry.visibility = if (isStore) View.GONE else View.VISIBLE
+        list.visibility = if (isStore) View.GONE else View.VISIBLE
+        empty.visibility = if (isStore) View.GONE else View.VISIBLE
+        storePanel.visibility = if (isStore) View.VISIBLE else View.GONE
+        if (!isStore) updateList() else summary.text = "실제 상점 조회: 미지원 · 사용자의 로그인 세션을 전송하지 않음"
+        if (isStore) (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+            .hideSoftInputFromWindow(search.windowToken, 0)
+    }
+
+    private fun loadCatalogue() {
+        if (loading) return
+        loading = true
+        if (::counter.isInitialized) counter.text = "공개 스킨 데이터를 불러오는 중..."
+        if (::retry.isInitialized) retry.isEnabled = false
+        work.execute {
+            var errorMessage: String? = null
+            var parsed: List<Skin> = emptyList()
             try {
-                val conn = URL("https://valorant-api.com/v1/weapons/skins?language=ko-KR")
+                val connection = URL("https://valorant-api.com/v1/weapons/skins?language=ko-KR")
                     .openConnection() as HttpsURLConnection
-                conn.connectTimeout = 15000
-                conn.readTimeout = 20000
-                conn.instanceFollowRedirects = false
-                val parsed = try {
-                    if (conn.responseCode != 200) error("HTTP " + conn.responseCode)
-                    val json = conn.inputStream.bufferedReader().use { it.readText() }
-                    val data = JSONObject(json).getJSONArray("data")
-                    buildList {
-                        for (i in 0 until data.length()) {
-                            val item = data.optJSONObject(i) ?: continue
-                            val id = item.optString("uuid")
-                            val name = item.optString("displayName")
-                            if (id.isBlank() || name.isBlank()) continue
-                            val icon = item.optString("displayIcon").ifBlank {
-                                item.optJSONArray("chromas")?.optJSONObject(0)
-                                    ?.optString("displayIcon") ?: ""
-                            }
-                            add(Skin(id, name, icon.takeIf { it.isNotBlank() }))
+                connection.connectTimeout = 12000
+                connection.readTimeout = 20000
+                connection.instanceFollowRedirects = false
+                try {
+                    if (connection.responseCode != 200) error("HTTP " + connection.responseCode)
+                    val payload = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val arr = JSONObject(payload).getJSONArray("data")
+                    val result = ArrayList<Skin>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val id = o.optString("uuid")
+                        val name = o.optString("displayName")
+                        if (id.isBlank() || name.isBlank()) continue
+                        var img = o.optString("displayIcon")
+                        if (img.isBlank() || img == "null") {
+                            img = o.optJSONArray("chromas")?.optJSONObject(0)
+                                ?.optString("displayIcon") ?: ""
                         }
-                    }.sortedBy { it.name.lowercase(Locale.ROOT) }
-                } finally { conn.disconnect() }
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
-                        skins = parsed
-                        render()
+                        result.add(Skin(id, name, img.takeIf { isTrustedImage(it) }))
                     }
-                }
+                    parsed = result.sortedBy { it.name.lowercase(Locale.ROOT) }
+                } finally { connection.disconnect() }
             } catch (e: Exception) {
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
-                        status.text = "공개 스킨 정보 요청 실패: " + e.javaClass.simpleName
-                    }
+                errorMessage = e.javaClass.simpleName
+            }
+            val result = parsed
+            val error = errorMessage
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                loading = false
+                retry.isEnabled = true
+                if (error != null) {
+                    if (all.isEmpty()) empty.text = "공개 도감 연결에 실패했어요.\n네트워크를 확인하고 새로고침을 눌러주세요."
+                    counter.text = "데이터 로드 실패 (" + error + ")"
+                } else {
+                    all.clear()
+                    all.addAll(result)
+                    updateList()
                 }
             }
         }
     }
 
-    private fun render() {
-        if (!::resultArea.isInitialized || !::searchBox.isInitialized || !::status.isInitialized) return
-        val marker = ++renderId
-        resultArea.removeAllViews()
-        if (skins.isEmpty()) return
-        val query = searchBox.text.toString().trim()
-        val matching = skins.filter {
-            (!pickedOnly || picked.contains(it.id)) &&
-                (query.isEmpty() || it.name.contains(query, ignoreCase = true))
+    private fun updateList() {
+        if (!::adapter.isInitialized || !::counter.isInitialized) return
+        if (active == Tab.STORE) return
+        val term = if (::search.isInitialized) search.text.toString().trim() else ""
+        visible.clear()
+        visible.addAll(all.asSequence()
+            .filter { active != Tab.SAVED || saved.contains(it.id) }
+            .filter { term.isEmpty() || it.name.contains(term, ignoreCase = true) }
+            .toList())
+        adapter.notifyDataSetChanged()
+        counter.text = if (active == Tab.SAVED)
+            "관심 스킨 " + visible.size + "개  ·  전체 저장 " + saved.size + "개"
+        else
+            "공개 스킨 " + all.size + "개  ·  검색 결과 " + visible.size + "개"
+        if (::empty.isInitialized) empty.text = when {
+            loading -> "공개 스킨 데이터를 불러오는 중..."
+            all.isEmpty() -> "공개 스킨 데이터가 아직 없습니다."
+            active == Tab.SAVED -> "저장한 스킨이 없습니다.\n도감에서 마음에 드는 스킨을 저장해 보세요."
+            else -> "검색 결과가 없습니다."
         }
-        status.text = if (pickedOnly) "수동 선택: " + picked.size + "개 · 실제 상점 데이터 아님"
-            else "공개 스킨 " + skins.size + "개 / 검색 " + matching.size + "개 (상위 20개 표시)"
-        if (matching.isEmpty()) {
-            resultArea.addView(TextView(this).apply { text = "검색 결과 없음" })
-            return
-        }
-        for (skin in matching.take(20)) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(6), 0, dp(6))
-            }
-            val imageView = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                setBackgroundColor(Color.rgb(238, 239, 244))
-            }
-            row.addView(imageView, LinearLayout.LayoutParams(dp(62), dp(55)))
-            row.addView(TextView(this).apply {
-                text = skin.name + "\nVP 가격: 개인 상점 미연동"
-                textSize = 12f
-                setPadding(dp(5), 0, 0, 0)
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(Button(this).apply {
-                text = if (picked.contains(skin.id)) "제거" else "담기"
-                textSize = 11f
-                setOnClickListener {
-                    if (!picked.add(skin.id)) picked.remove(skin.id)
-                    getSharedPreferences("skin_selection", MODE_PRIVATE).edit()
-                        .putStringSet("selected", picked.toSet()).apply()
-                    render()
+        if (::summary.isInitialized) summary.text =
+            "공개 도감 · Riot 계정별 상점 아님 · 관심 스킨 " + saved.size + "개"
+    }
+
+    private inner class Holder(
+        val title: TextView, val subtitle: TextView,
+        val image: ImageView, val action: Button
+    )
+
+    private inner class SkinAdapter : BaseAdapter() {
+        override fun getCount(): Int = visible.size
+        override fun getItem(position: Int): Any = visible[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val view: View
+            val h: Holder
+            if (convertView == null) {
+                val row = LinearLayout(this@CatalogActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = shape(panel, 14, border)
+                    setPadding(d(9), d(8), d(8), d(8))
+                    minimumHeight = d(84)
                 }
-            }, LinearLayout.LayoutParams(dp(68), ViewGroup.LayoutParams.WRAP_CONTENT))
-            resultArea.addView(row)
-            val image = skin.icon ?: continue
-            if (allowedImage(image)) {
-                executor.execute {
-                    try {
-                        val conn = URL(image).openConnection() as HttpsURLConnection
-                        conn.connectTimeout = 8000
-                        conn.readTimeout = 10000
-                        conn.instanceFollowRedirects = false
-                        try {
-                            if (conn.responseCode == 200) {
-                                val bitmap = conn.inputStream.use { BitmapFactory.decodeStream(it) }
-                                if (bitmap != null) runOnUiThread {
-                                    if (!isFinishing && !isDestroyed && marker == renderId)
-                                        imageView.setImageBitmap(bitmap)
-                                }
-                            }
-                        } finally { conn.disconnect() }
-                    } catch (_: Exception) { /* Public artwork may be unavailable. */ }
+                val image = ImageView(this@CatalogActivity).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setPadding(d(3), d(4), d(3), d(4))
+                    background = shape(panelSoft, 10)
                 }
+                row.addView(image, LinearLayout.LayoutParams(d(72), d(64)))
+                val texts = LinearLayout(this@CatalogActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(d(10), 0, d(4), 0)
+                }
+                val name = t("", 14f, text, true).apply {
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                texts.addView(name)
+                val sub = t("공개 스킨 · 가격 미제공", 10.5f, muted).apply {
+                    setPadding(0, d(4), 0, 0)
+                }
+                texts.addView(sub)
+                row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+                val button = Button(this@CatalogActivity).apply {
+                    textSize = 11f
+                    isAllCaps = false
+                    minWidth = 0
+                    minimumWidth = 0
+                    setPadding(0, 0, 0, 0)
+                }
+                row.addView(button, LinearLayout.LayoutParams(d(67), d(38)))
+                h = Holder(name, sub, image, button)
+                row.tag = h
+                view = row
+            } else {
+                view = convertView
+                h = view.tag as Holder
             }
+
+            val item = visible[position]
+            h.title.text = item.name
+            val isSaved = saved.contains(item.id)
+            h.action.text = if (isSaved) "저장됨" else "＋ 저장"
+            h.action.setTextColor(if (isSaved) Color.WHITE else text)
+            h.action.background = shape(if (isSaved) accent else panelSoft, 10)
+            h.action.setOnClickListener {
+                if (!saved.add(item.id)) saved.remove(item.id)
+                getSharedPreferences("skin_selection", MODE_PRIVATE).edit()
+                    .putStringSet("selected", saved.toSet()).apply()
+                updateList()
+            }
+            h.image.tag = item.imageUrl
+            h.image.setImageDrawable(null)
+            val url = item.imageUrl
+            if (url != null) {
+                val cached = memory.get(url)
+                if (cached != null) {
+                    h.image.setImageBitmap(cached)
+                } else {
+                    h.image.setImageResource(android.R.drawable.ic_menu_gallery)
+                    fetchImage(url, h.image)
+                }
+            } else {
+                h.image.setImageResource(android.R.drawable.ic_menu_gallery)
+            }
+            return view
         }
     }
 
-    private fun allowedImage(raw: String): Boolean = try {
-        val url = URL(raw)
-        url.protocol == "https" && url.host.equals("media.valorant-api.com", ignoreCase = true)
+    private fun isTrustedImage(source: String): Boolean = try {
+        val u = URL(source)
+        u.protocol == "https" && u.host.equals("media.valorant-api.com", ignoreCase = true)
     } catch (_: Exception) { false }
 
-    private fun dp(n: Int): Int = (n * resources.displayMetrics.density).toInt()
+    private fun fetchImage(url: String, image: ImageView) {
+        work.execute {
+            if (!isTrustedImage(url)) return@execute
+            var bitmap: Bitmap? = null
+            try {
+                val conn = URL(url).openConnection() as HttpsURLConnection
+                conn.connectTimeout = 8000
+                conn.readTimeout = 11000
+                conn.instanceFollowRedirects = false
+                try {
+                    if (conn.responseCode == 200) {
+                        val options = BitmapFactory.Options().apply { inSampleSize = 2 }
+                        bitmap = conn.inputStream.use { BitmapFactory.decodeStream(it, null, options) }
+                    }
+                } finally { conn.disconnect() }
+            } catch (_: Exception) {
+                // Keep a neutral placeholder if the artwork is missing or unavailable.
+            }
+            val got = bitmap
+            if (got != null) {
+                synchronized(memory) { memory.put(url, got) }
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && image.tag == url) image.setImageBitmap(got)
+                }
+            }
+        }
+    }
+
+    private fun d(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
-        executor.shutdownNow()
+        work.shutdownNow()
         super.onDestroy()
     }
 }

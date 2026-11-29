@@ -53,17 +53,17 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(12.dp(), 10.dp(), 12.dp(), 10.dp())
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(245, 248, 251))
         }
         setContentView(root)
 
         root.addView(TextView(this).apply {
-            text = "VAL DASH — Android WebView 로그인 진단"
+            text = "Riot 계정 로그인 진단"
             textSize = 18f
             setTextColor(Color.BLACK)
         })
         root.addView(TextView(this).apply {
-            text = "Riot 계정 관리 페이지 로그인만 비교합니다. 상점 조회·OAuth 토큰 수집 기능은 없습니다."
+            text = "계정 관리 사이트 로그인 상태를 비교하는 화면입니다. 상점 API와는 연결되지 않습니다."
             textSize = 12f
         })
 
@@ -73,7 +73,7 @@ class MainActivity : Activity() {
             setTextColor(Color.rgb(145, 45, 39))
         })
         root.addView(Button(this).apply {
-            text = "공개 스킨 도감 / 내 수동 목록"
+            text = "← 스킨 도감 / 관심 스킨"
             setOnClickListener {
                 startActivity(android.content.Intent(this@MainActivity, CatalogActivity::class.java))
             }

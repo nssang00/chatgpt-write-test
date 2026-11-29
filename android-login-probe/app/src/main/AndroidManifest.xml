@@ -4,16 +4,16 @@
     <application
         android:allowBackup="false"
         android:usesCleartextTraffic="false"
-        android:label="VAL DASH Login Probe"
+        android:label="VAL DASH"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity android:name=".CatalogActivity" android:exported="false" />
-        <activity
-            android:name=".MainActivity"
-            android:exported="true">
+        <activity android:name=".CatalogActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".MainActivity"
+            android:exported="false" />
     </application>
 </manifest>
