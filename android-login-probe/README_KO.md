@@ -54,3 +54,20 @@ Android WebView 결과와 GO VAL의 성공 여부를 같은 기기에서 비교�
 - 상태 제목과 부가 설명의 글씨 크기·여백을 조정했습니다. 시스템 접근성 글꼴 크기 설정은 그대로 존중합니다.
 - 'Riot 로그인' 버튼 표기를 'Riot 계정'으로 바꾸어 계정 로그인 성공 여부를 앱이 자동 검증한 것처럼 보이지 않게 했습니다.
 - 실제 계정 상점, VP 가격, 갱신 시각은 여전히 제공하지 않습니다. 부정확한 가짜 스킨 4개를 표시하지 않습니다.
+
+
+## v1.3 — GO VAL 인증 흐름을 참고한 비공식 실험
+
+APK에서 확인된 순서: WebView -> auth.riotgames.com/authorize -> playvalorant.com/opt_in -> userinfo/entitlements -> store/v3/storefront. 정확한 성공 조건은 실계정으로 확인되지 않았습니다.
+
+**실험 기능은 Riot에서 승인된 제3자 RSO가 아닙니다.** Riot의 웹 클라이언트 public client ID를 통한 인증과 내부 API 접근은 Riot 정책에 맞지 않을 수 있으며, 서버에서 거부되거나 계정에 불이익이 발생할 가능성이 있습니다. 실험 기능은 사용자가 경고를 읽고 명시적으로 동의해야만 시작합니다. 원하지 않으면 기존 공개 도감만 사용하세요.
+
+- Android WebView에서 사용자 직접 Riot 로그인. CAPTCHA·MFA 등은 사용자 직접 처리하며 우회하지 않습니다.
+- 기대한 HTTPS 리디렉션 결과에서 액세스 토큰을 수신한 경우에만 메모리에 임시 보관하고 사용자 계정 및 Entitlements를 조회합니다.
+- 성공 시 Android 기기에서만 읽기 전용으로 store/v3/storefront를 조회합니다. 서버 응답의 실제 OfferID/Cost만 표시하며 가격이 없을 경우 임의 가격을 표시하지 않습니다.
+- 공개 Valorant-API 스킨레벨 이름·이미지로 보강합니다. **인증 헤더와 토큰은 Riot 서버에만 전송**하며 공개 스킨 서비스에는 전송하지 않습니다.
+- 계정 ID/비밀번호·토큰·쿠키·전체 OAuth 리디렉션 URL·API 응답 본문을 GitHub Actions, 앱 진단 로그, 저장소, 디스크에 보관하지 않습니다.
+- WebView 설정은 일반 Android WebView 기본 User-Agent를 유지합니다. GO VAL의 User-Agent 사칭이나 로그인 유지 체크박스 변경 JavaScript를 복제하지 않습니다.
+- 동작은 실제 Riot 계정에서 검증되지 않았습니다. API의 401/403 또는 형식 변경이 발생하면 실패 상태와 코드만 표시합니다.
+- 지역은 사용자가 KR/AP/NA/EU 중 직접 선택합니다. 실제 계정 지역이 다르면 오류가 날 수 있습니다.
+- 앱을 종료하면 메모리의 토큰 참조를 폐기합니다. Riot WebView 쿠키가 시스템 WebView 저장소에 남을 수 있으며 기존 'Riot 계정' 화면의 로그인 데이터 초기화 기능을 이용할 수 있습니다.

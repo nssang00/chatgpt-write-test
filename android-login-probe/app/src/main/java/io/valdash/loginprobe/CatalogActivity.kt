@@ -248,6 +248,16 @@ class CatalogActivity : Activity() {
             setLineSpacing(d(2).toFloat(), 1f)
         })
         storePanel.addView(Button(this).apply {
+            text = "비공식 개인 상점 연동 실험"
+            isAllCaps = false
+            textSize = 12.5f
+            setTextColor(Color.WHITE)
+            background = shape(accent, 12)
+            setOnClickListener {
+                startActivity(Intent(this@CatalogActivity, ExperimentalStoreActivity::class.java))
+            }
+        }, LinearLayout.LayoutParams(-1, d(45)).apply { bottomMargin = d(10) })
+        storePanel.addView(Button(this).apply {
             text = "공개 스킨 도감 보기"
             isAllCaps = false
             textSize = 12.5f

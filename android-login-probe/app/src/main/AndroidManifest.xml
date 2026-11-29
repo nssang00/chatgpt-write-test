@@ -6,6 +6,7 @@
         android:usesCleartextTraffic="false"
         android:label="VAL DASH"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".ExperimentalStoreActivity" android:exported="false" />
         <activity android:name=".CatalogActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
