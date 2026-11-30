@@ -1,0 +1,112 @@
+name: IntraFlow Windows Storage Endurance
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/intraflow-storage-endurance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  paired-volume-endurance:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {rate: 100, first: D, second: C}
+          - {rate: 300, first: C, second: D}
+    runs-on: windows-latest
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm storage volumes and environment
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select Caption,Version,BuildNumber | Format-List
+          Get-Volume | Select DriveLetter,FileSystem,SizeRemaining,Size | Format-Table
+          Write-Host "TEMP=$env:TEMP WORKSPACE=$env:GITHUB_WORKSPACE"
+          if ((Split-Path -Qualifier $env:TEMP) -ne 'C:' -or
+              (Split-Path -Qualifier $env:GITHUB_WORKSPACE) -ne 'D:') {
+            throw 'Expected C: temp and D: workspace volumes; no substitute volume used'
+          }
+      - name: Install SDK dependencies
+        shell: pwsh
+        run: vcpkg install sqlite3:x64-windows nlohmann-json:x64-windows
+      - name: Configure
+        shell: pwsh
+        run: cmake -S IntraFlow -B build-intraflow -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+      - name: Build diagnostic traffic peer
+        run: cmake --build build-intraflow --config Release --target intraflow_pragma --parallel
+      - name: Install sampler
+        run: python -m pip install psutil==6.1.1
+      - name: Paired one-hour runs on the same Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $rate = ${{ matrix.rate }}
+          $exe = (Resolve-Path 'build-intraflow/Release/intraflow_pragma.exe').Path
+          $script = (Resolve-Path 'IntraFlow/tests/traffic.py').Path
+          $out = Join-Path $env:GITHUB_WORKSPACE 'storage-endurance'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $results = @()
+          $failed = $false
+          foreach ($drive in @('${{ matrix.first }}', '${{ matrix.second }}')) {
+            $env:INTRAFLOW_TEST_TEMP = if ($drive -eq 'C') { $env:TEMP } else { $env:GITHUB_WORKSPACE }
+            $report = Join-Path $out "${drive}_${rate}.json"
+            Write-Host "=== $drive drive, $rate messages/s, 3600s, NORMAL, native auto-checkpoint 1000 ==="
+            # Use original native SQLite busy handler and automatic checkpoint.
+            # Trace Windows syscalls without replacing the WAL checkpoint hook.
+            & python $script $exe "load_${rate}_mutex" $report 3600000 1000 root_native
+            $code = $LASTEXITCODE
+            $summary = [ordered]@{ drive = $drive; rate = $rate; exit_code = $code; correctness = 'FAIL'; latency_goal = 'NOT_EVALUATED' }
+            if (Test-Path $report) {
+              $r = Get-Content -Raw $report | ConvertFrom-Json
+              $summary.actual_volume = $r.test_volume
+              $summary.error = $r.error
+              $summary.sampled_peak_wal_mib = $r.sampled_peak_wal_bytes / 1MB
+              if ($code -eq 0 -and $r.status -eq 'PASS' -and $r.test_volume -eq "${drive}:\") {
+                $summary.correctness = 'PASS'
+                $summary.publish_rate = $r.publish_rate_per_second
+                $summary.published = $r.actual_publishes
+                $summary.delivered = $r.actual_deliveries
+                $summary.missing = $r.missing
+                $summary.duplicates = $r.duplicates
+                $summary.invalid = $r.invalid
+                $summary.out_of_order = $r.out_of_order
+                $summary.skipped = $r.skipped_sequences
+                $summary.mean_ms = $r.per_type.sensor.delivery_latency.mean_ms
+                $summary.p99_ms = $r.per_type.sensor.delivery_latency.p99_ms
+                $summary.max_publish_ms = ($r.per_type.PSObject.Properties.Value | ForEach-Object {$_.publish_call.max_ms} | Measure-Object -Maximum).Maximum
+                $summary.max_flush_ms = $r.diagnostics.win_io.FlushFileBuffers.max_ms
+                $summary.final_db_mib = $r.final_db_bytes / 1MB
+                # Separate provisional performance goals from correctness.
+                $summary.latency_goal = if ($summary.mean_ms -le 20 -and $summary.p99_ms -le 50 -and
+                    $summary.max_publish_ms -le 200 -and $summary.publish_rate -ge (0.99 * $rate)) { 'PASS' } else { 'MISS' }
+              }
+            } else {
+              $summary.error = 'Missing traffic report'
+            }
+            if ($summary.correctness -ne 'PASS') { $failed = $true }
+            $results += [pscustomobject]$summary
+            Write-Host ('volume endurance summary ' + ($summary | ConvertTo-Json -Compress))
+            # Persist partial summaries even if the other volume fails.
+            ConvertTo-Json -InputObject $results -Depth 5 | Set-Content -Encoding utf8 (Join-Path $out 'summary.json')
+          }
+          $results | Format-Table drive,rate,correctness,latency_goal,publish_rate,mean_ms,p99_ms,max_publish_ms,sampled_peak_wal_mib
+          Add-Content $env:GITHUB_STEP_SUMMARY "### Paired Windows storage endurance ($rate messages/s)"
+          Add-Content $env:GITHUB_STEP_SUMMARY '| Volume | Correctness | Performance goals | Mean sensor (ms) | P99 sensor (ms) | Max publish (ms) |'
+          Add-Content $env:GITHUB_STEP_SUMMARY '|---|---|---|---:|---:|---:|'
+          foreach ($r in $results) {
+            Add-Content $env:GITHUB_STEP_SUMMARY "| $($r.drive) | $($r.correctness) | $($r.latency_goal) | $($r.mean_ms) | $($r.p99_ms) | $($r.max_publish_ms) |"
+          }
+          if ($failed) { throw 'One or more volume correctness tests failed; inspect individual reports' }
+      - name: Upload both volume reports and worker stall logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: intraflow-windows-volume-endurance-${{ matrix.rate }}
+          path: storage-endurance/**
+          if-no-files-found: warn
