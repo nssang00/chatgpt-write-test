@@ -201,7 +201,7 @@ class ExperimentalStoreActivity : Activity() {
         .appendQueryParameter("response_type", "token id_token")
         .appendQueryParameter("scope", "account openid")
         .appendQueryParameter("nonce", nonce)
-        .appendQueryParameter("ui_locales", "ko_KR")
+        // ui_locales omitted: previous ko_KR is not a BCP47 language tag.
         .build().toString()
 
     @SuppressLint("SetJavaScriptEnabled")

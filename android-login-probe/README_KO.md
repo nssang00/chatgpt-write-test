@@ -78,3 +78,9 @@ APK에서 확인된 순서: WebView -> auth.riotgames.com/authorize -> playvalor
 - **안전한 오류 코드 복사** 버튼에는 단계/허용된 OAuth 오류 코드만 저장됩니다.
 - `access_denied`는 사용자 취소와 권한 거부를 추가 정보 없이 구분할 수 없으며, `invalid_client`라고 해서 GO VAL에 문제가 있다는 뜻은 아닙니다.
 - 공식 제3자 RSO에는 Riot의 Production 승인이 필요합니다. 이 실험은 승인된 OAuth 연동이 아니며 실제 상점 조회가 검증된 버전도 아닙니다.
+
+## v1.3.2 · invalid_request 인증 요청 형식 정정
+- OAuth `ui_locales=ko_KR` 값을 제거했습니다. OpenID Connect `ui_locales` 값은 BCP47(`ko-KR`) 언어 태그여야 하는데, 잘못된 형식이었습니다. 이 매개변수는 선택 사항이라 제외했습니다.
+- `nonce`는 이전과 같이 `SecureRandom`으로 생성하며, GO VAL APK의 고정 문자열을 재현하지 않습니다.
+- 기존 `AUTH_CALLBACK/invalid_request`를 이 수정으로 해결할 수 있다는 보장은 없습니다. Riot 인증 클라이언트 권한이나 OAuth 정책 때문일 수도 있습니다.
+- 계정·개인 상점에 대한 공식 접근 권한은 여전히 없고, 실계정 인증/상점 조회는 검증되지 않았습니다.
