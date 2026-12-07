@@ -1,0 +1,67 @@
+name: Ontong Finder / Android CI
+on:
+  push:
+    branches: [ontong-finder-ci]
+    paths:
+      - 'ontong-finder/**'
+      - '.github/workflows/ontong-finder.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    name: Android build (${{ matrix.dataset }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        dataset: [smoke, public]
+    defaults:
+      run:
+        working-directory: ontong-finder
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Ensure SDK
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Generate smoke fixture (not real merchants)
+        if: matrix.dataset == 'smoke'
+        run: |
+          printf '가맹점명,주소,업종명\n[테스트] 가상 매장,대전광역시 서구 가상로 1,테스트\n' > merchants.csv
+          python build_data.py merchants.csv android/app/src/main/assets/index.html TEST-ONLY 1
+      - name: Fetch verified public dataset
+        if: matrix.dataset == 'public'
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+          python fetch_public_csv.py merchants.csv
+          python build_data.py merchants.csv android/app/src/main/assets/index.html 2026-11-06 10000
+      - name: Build Android debug APK
+        run: gradle -p android --no-daemon assembleDebug
+      - name: Verify APK and embedded dataset
+        run: |
+          python - <<'PY'
+          import zipfile, pathlib
+          p=pathlib.Path('android/app/build/outputs/apk/debug/app-debug.apk')
+          with zipfile.ZipFile(p) as z:
+              html=z.read('assets/index.html').decode()
+              assert '__PAYLOAD__' not in html
+              assert 'applySharedText' in html
+          print(p, p.stat().st_size)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ontong-finder-${{ matrix.dataset }}-debug
+          path: ontong-finder/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
