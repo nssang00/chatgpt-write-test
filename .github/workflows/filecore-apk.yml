@@ -1,0 +1,51 @@
+name: FileCore Android APK
+on:
+  push:
+    branches: [es-reconstruction-phase0]
+    paths:
+      - 'filecore/**'
+      - '.github/workflows/filecore-apk.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build, align and sign APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          if [ ! -f "$SDK/platforms/android-35/android.jar" ] || [ ! -x "$SDK/build-tools/35.0.0/d8" ]; then
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          BT="$SDK/build-tools/35.0.0"
+          PLATFORM="$SDK/platforms/android-35/android.jar"
+          mkdir -p build/classes build/dex out
+          javac -encoding UTF-8 -source 8 -target 8 -classpath "$PLATFORM" -d build/classes $(find filecore/src -name '*.java')
+          jar cf build/classes.jar -C build/classes .
+          "$BT/d8" --lib "$PLATFORM" --min-api 23 --output build/dex build/classes.jar
+          "$BT/aapt2" link -I "$PLATFORM" --manifest filecore/AndroidManifest.xml -o build/unsigned.apk
+          zip -j build/unsigned.apk build/dex/classes.dex
+          "$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
+          keytool -genkeypair -keystore build/debug.jks -storepass android -keypass android -alias androiddebugkey -dname "CN=FileCore Test" -keyalg RSA -keysize 2048 -validity 10000
+          "$BT/apksigner" sign --ks build/debug.jks --ks-pass pass:android --key-pass pass:android --out out/FileCore-0.1.0.apk build/aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs out/FileCore-0.1.0.apk
+          "$BT/zipalign" -c 4 out/FileCore-0.1.0.apk
+          "$BT/aapt2" dump badging out/FileCore-0.1.0.apk | tee out/badging.txt
+          grep -F "package: name='com.rydolabs.filecore'" out/badging.txt
+          grep -F "launchable-activity: name='com.rydolabs.filecore.MainActivity'" out/badging.txt
+          (cd out && sha256sum FileCore-0.1.0.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FileCore-0.1.0
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
