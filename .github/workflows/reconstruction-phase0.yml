@@ -1,0 +1,54 @@
+name: Reconstruction phase 0 - inventory validation
+on:
+  push:
+    branches: [es-reconstruction-phase0]
+    paths:
+      - 'reverse-engineering/**'
+      - '.github/workflows/reconstruction-phase0.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Create synthetic Smali fixture
+        run: |
+          mkdir -p fixture
+          cat > fixture/Engine.smali <<'EOF'
+          .class public Lsample/Engine;
+          .super Ljava/lang/Object;
+          .method public run()V
+              invoke-static {}, Lsample/Provider;->work()V
+              return-void
+          .end method
+          EOF
+          cat > fixture/Provider.smali <<'EOF'
+          .class public Lsample/Provider;
+          .super Ljava/lang/Object;
+          .method public static work()V
+              return-void
+          .end method
+          EOF
+      - name: Run inventory and assert expected graph
+        run: |
+          python reverse-engineering/tools/smali_inventory.py fixture --seed 'Lsample/Engine;' --depth 1 --out reports/inventory.json
+          python - <<'PY'
+          import json
+          r=json.load(open("reports/inventory.json"))
+          assert r["class_count"] == 2
+          assert r["method_count"] == 2
+          assert r["reachable_class_count"] == 2
+          assert r["classes"]["Lsample/Engine;"]["calls"][0]["owner"] == "Lsample/Provider;"
+          assert not r["unresolved_seeds"]
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-inventory-test
+          path: reports/inventory.json
+          retention-days: 7
