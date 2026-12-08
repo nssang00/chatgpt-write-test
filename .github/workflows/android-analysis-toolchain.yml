@@ -1,0 +1,83 @@
+name: Android static analysis toolchain
+on:
+  push:
+    branches: [es-reconstruction-phase0]
+    paths: ['.github/workflows/android-analysis-toolchain.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install pinned tools and platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p toolchain/platforms/android-27 toolchain/platforms/android-35
+          sdkmanager "platforms;android-27" "platforms;android-35" "build-tools;35.0.0"
+          cp "$ANDROID_HOME/platforms/android-27/android.jar" toolchain/platforms/android-27/
+          cp "$ANDROID_HOME/platforms/android-35/android.jar" toolchain/platforms/android-35/
+          curl --fail --retry 3 -L https://repo.maven.apache.org/maven2/org/soot-oss/soot/4.6.0/soot-4.6.0-jar-with-dependencies.jar -o toolchain/soot-4.6.0.jar
+          curl --fail --retry 3 -L https://repo.maven.apache.org/maven2/de/fraunhofer/sit/sse/flowdroid/soot-infoflow-cmd/2.14.1/soot-infoflow-cmd-2.14.1-jar-with-dependencies.jar -o toolchain/flowdroid-2.14.1.jar
+          java -cp toolchain/soot-4.6.0.jar soot.Main -version
+          java -jar toolchain/flowdroid-2.14.1.jar --help > toolchain/flowdroid-help.txt
+      - name: Build and analyze original synthetic multidex test
+        shell: bash
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          P="$PWD/toolchain/platforms/android-27/android.jar"
+          mkdir -p demo/classes demo/dex demo/extra demo/jimple
+          cat > demo/MainActivity.java <<'JAVA'
+          package example.analysis;
+          public class MainActivity extends android.app.Activity {
+            @Override public void onCreate(android.os.Bundle b) {
+              super.onCreate(b);
+              android.util.Log.i("Smoke", live());
+              if (flag()) unused();
+            }
+            static String live() { return "live"; }
+            static boolean flag() { return false; }
+            static void unused() { android.util.Log.d("Smoke", "dead"); }
+          }
+          JAVA
+          cat > demo/Extra.java <<'JAVA'
+          package example.analysis;
+          public class Extra { public static int value() { return 42; } }
+          JAVA
+          javac --release 8 -cp "$P" -d demo/classes demo/MainActivity.java demo/Extra.java
+          "$BT/d8" --lib "$P" --output demo/dex demo/classes/example/analysis/MainActivity.class
+          "$BT/d8" --lib "$P" --output demo/extra demo/classes/example/analysis/Extra.class
+          cp demo/extra/classes.dex demo/dex/classes2.dex
+          cat > demo/AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="example.analysis">
+          <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="27"/>
+          <application><activity android:name=".MainActivity" android:exported="true"/></application>
+          </manifest>
+          XML
+          "$BT/aapt2" link -I "$P" --manifest demo/AndroidManifest.xml -o demo/smoke.apk
+          (cd demo/dex && zip -q ../smoke.apk classes.dex classes2.dex)
+          java -Xmx3g -cp toolchain/soot-4.6.0.jar soot.Main -src-prec apk -process-dir demo/smoke.apk -process-multiple-dex -force-android-jar "$P" -allow-phantom-refs -f J -d demo/jimple
+          test -s demo/jimple/example.analysis.MainActivity.jimple
+          test -s demo/jimple/example.analysis.Extra.jimple
+          cat > demo/SourcesAndSinks.txt <<'TXT'
+          <example.analysis.MainActivity: java.lang.String live()> -> _SOURCE_
+          <android.util.Log: int i(java.lang.String,java.lang.String)> -> _SINK_
+          TXT
+          java -Xmx3g -jar toolchain/flowdroid-2.14.1.jar -a demo/smoke.apk -p "$PWD/toolchain/platforms" -s demo/SourcesAndSinks.txt -o demo/flow.xml
+          test -s demo/flow.xml
+          cp demo/smoke.apk demo/flow.xml toolchain/
+          cp -r demo/jimple toolchain/
+          (cd toolchain && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-analysis-toolchain
+          path: toolchain/
+          retention-days: 7
