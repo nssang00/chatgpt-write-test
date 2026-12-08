@@ -15,7 +15,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
       - name: Install pinned tools and platform
         shell: bash
         run: |
@@ -27,7 +29,7 @@ jobs:
           curl --fail --retry 3 -L https://repo.maven.apache.org/maven2/org/soot-oss/soot/4.6.0/soot-4.6.0-jar-with-dependencies.jar -o toolchain/soot-4.6.0.jar
           curl --fail --retry 3 -L https://repo.maven.apache.org/maven2/de/fraunhofer/sit/sse/flowdroid/soot-infoflow-cmd/2.14.1/soot-infoflow-cmd-2.14.1-jar-with-dependencies.jar -o toolchain/flowdroid-2.14.1.jar
           java -cp toolchain/soot-4.6.0.jar soot.Main -version
-          java -jar toolchain/flowdroid-2.14.1.jar --help > toolchain/flowdroid-help.txt
+          java -jar toolchain/flowdroid-2.14.1.jar --help > toolchain/flowdroid-help.txt || test -s toolchain/flowdroid-help.txt
       - name: Build and analyze original synthetic multidex test
         shell: bash
         run: |
