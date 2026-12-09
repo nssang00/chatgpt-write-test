@@ -14,7 +14,8 @@ class Online(unittest.TestCase):
         r=urllib.request.Request(self.url,json.dumps(dict(schema=1,**kw)).encode(),{'Content-Type':'application/json'})
         with urllib.request.urlopen(r,timeout=5) as f:return json.load(f)
     def test_text_and_missing_coordinates(self):
-        x=self.query(q='가상');self.assertEqual(x['date'],'2026-11-06');self.assertEqual(x['source'],'public-snapshot');self.assertEqual(len(x['results']),2)
+        x=self.query(q='가상');self.assertEqual(x['date'],'2026-11-06');self.assertEqual(x['source'],'public-snapshot');self.assertEqual(len(x['results']),3) # third row also matches the street name
+        self.assertEqual(len(self.query(q='가상식당')['results']),1)
         self.assertIsNone(next(r for r in x['results'] if r['name']=='가상식당')['lat'])
     def test_radius_and_map(self):
         x=self.query(location=[36.35,127.38],radius=500,bounds=[36.34,36.36,127.37,127.39])
