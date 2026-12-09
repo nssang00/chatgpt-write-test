@@ -32,9 +32,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - uses: android-actions/setup-android@v3
       - name: Ensure SDK
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          manager=$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -1)
+          test -x "$manager"
+          "$manager" --sdk_root="$sdk" 'platforms;android-35' 'build-tools;35.0.0'
       - name: Generate smoke fixture (not real merchants)
         if: matrix.dataset == 'smoke'
         run: |
