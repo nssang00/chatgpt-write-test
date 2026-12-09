@@ -1,8 +1,11 @@
-# 온통 가맹점 찾기 V0.1 CI
-이 프로젝트는 기존 오프라인 검색 UI와 Android WebView를 사용합니다. 결제, 로그인, 비공개 API 호출은 없습니다.
-공식 데이터: https://www.data.go.kr/data/15178402/fileData.do
-공개 저장소에 개인 Drive 원본은 넣지 않습니다.
-빌드: python build_data.py INPUT.csv android/app/src/main/assets/index.html YYYY-MM-DD 10000
-Android: JDK 17, SDK 35, Gradle 8.9, gradle -p android assembleDebug
-Actions의 smoke APK는 가상 데이터만 사용하며 실제 가맹점 확인용이 아닙니다.
-공개 CSV 다운로드 및 스키마 검증이 성공한 경우에만 실제 데이터 APK를 생성합니다. 자료 기준일 및 데이터 개수는 실제 수집 결과를 확인해야 합니다.
+# 온통 가맹점 찾기 1.0 RC1
+비공식 Android 8.0+ 앱. 결제·로그인·비공개 API 접속 없음.
+- 검색: SQLite, 상호·주소·업종·초성, 지역/업종 필터, 즐겨찾기, 외부 지도 공유
+- 위치: GPS/네트워크 위치 권한, 직선거리 및 반경 필터, MapLibre Native + OpenFreeMap OSM 벡터 지도, 군집 표시, 지도 이동 시 마커 갱신
+- 갱신: Android 파일 선택으로 CSV 전체 교체, 트랜잭션 롤백, 동일 상호·주소·업종 좌표 유지, 추가/제거 건수 기록. 장치 내 자동 갱신은 미구현.
+- 가맹점 출처 https://www.data.go.kr/data/15178402/fileData.do
+- 좌표 출처 https://www.data.go.kr/data/15083033/fileData.do (상호명 및 도로명주소/건물번호 일치, 충돌 제외)
+- 좌표 없는 가맹점은 목록 검색만 가능. 좌표 매칭률은 빌드 로그에서 확인. 지도는 인터넷 필요; 오프라인 목록 검색 지원.
+- 목록은 현재 결제 가능 여부/영업 상태를 보장하지 않음. 신규/삭제는 데이터 파일 간 차이.
+- Actions artifacts: import(빈 DB, 사용자가 공식 CSV 가져오기), public(실제 CSV 다운로드 성공 시), smoke(테스트 전용 가상 데이터).
+- V1.0 정식 릴리스 조건: 컴파일 성공, 실제 데이터 및 좌표 매칭률 확인, 실기기에서 검색·지도·GPS·공유·갱신 검증, 릴리스 서명.

@@ -8,15 +8,18 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ontong-finder-ci
+  cancel-in-progress: true
 jobs:
   android:
-    name: Android build (${{ matrix.dataset }})
+    name: Android 1.0 RC (${{ matrix.dataset }})
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        dataset: [smoke, public]
+        dataset: [smoke, import, public]
     defaults:
       run:
         working-directory: ontong-finder
@@ -25,6 +28,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Test database construction
+        run: python -m unittest -v test_db
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -35,38 +40,51 @@ jobs:
       - name: Ensure SDK
         run: |
           set -euo pipefail
-          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          sdk="$ANDROID_HOME"
           manager=$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -1)
           test -x "$manager"
           "$manager" --sdk_root="$sdk" 'platforms;android-35' 'build-tools;35.0.0'
-      - name: Generate smoke fixture (not real merchants)
+      - name: Generate smoke fixture (NOT real merchants)
         if: matrix.dataset == 'smoke'
         run: |
-          printf '가맹점명,주소,업종명\n[테스트] 가상 매장,대전광역시 서구 가상로 1,테스트\n' > merchants.csv
-          python build_data.py merchants.csv android/app/src/main/assets/index.html TEST-ONLY 1
-      - name: Fetch verified public dataset
+          printf '가맹점명,주소,업종명,위도,경도\n[테스트] 가상 매장,대전광역시 서구 가상로 1,테스트,36.35,127.38\n' > merchants.csv
+          python build_db.py --csv merchants.csv --out android/app/src/main/assets/merchants.sqlite --date TEST-ONLY --min 1 --mode smoke
+      - name: Generate import-ready empty database
+        if: matrix.dataset == 'import'
+        run: python build_db.py --out android/app/src/main/assets/merchants.sqlite --date 미설정 --mode import
+      - name: Retrieve public dataset and optional coordinates
         if: matrix.dataset == 'public'
         run: |
-          pip install playwright
+          pip install playwright==1.51.0
           python -m playwright install --with-deps chromium
-          python fetch_public_csv.py merchants.csv
-          python build_data.py merchants.csv android/app/src/main/assets/index.html 2026-11-06 10000
+          python fetch_data_v1.py merchant merchants.csv
+          if python fetch_data_v1.py business business.zip; then
+            python build_db.py --csv merchants.csv --business business.zip --out android/app/src/main/assets/merchants.sqlite --date "$(cat merchants.date)" --min 10000 --mode public
+          else
+            echo "::warning::Coordinate source unavailable; list-only records remain searchable"
+            python build_db.py --csv merchants.csv --out android/app/src/main/assets/merchants.sqlite --date "$(cat merchants.date)" --min 10000 --mode public
+          fi
       - name: Build Android debug APK
         run: gradle -p android --no-daemon assembleDebug
-      - name: Verify APK and embedded dataset
+      - name: Verify APK and embedded database
         run: |
           python - <<'PY'
-          import zipfile, pathlib
+          import zipfile, pathlib, sqlite3
           p=pathlib.Path('android/app/build/outputs/apk/debug/app-debug.apk')
           with zipfile.ZipFile(p) as z:
-              html=z.read('assets/index.html').decode()
-              assert '__PAYLOAD__' not in html
-              assert 'applySharedText' in html
-          print(p, p.stat().st_size)
+              pathlib.Path('verify.sqlite').write_bytes(z.read('assets/merchants.sqlite'))
+              assert 'classes.dex' in z.namelist()
+          with sqlite3.connect('verify.sqlite') as c:
+              assert c.execute('pragma integrity_check').fetchone()[0]=='ok'
+              mode=c.execute("select value from metadata where key='mode'").fetchone()[0]
+              n,k=c.execute('select count(*),count(lat) from merchant').fetchone()
+              print('mode',mode,'merchants',n,'coordinates',k)
+              assert mode!='public' or n>=10000
+          print(p,p.stat().st_size)
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: ontong-finder-${{ matrix.dataset }}-debug
+          name: ontong-finder-1.0-rc1-${{ matrix.dataset }}-debug
           path: ontong-finder/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
