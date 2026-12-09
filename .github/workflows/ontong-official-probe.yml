@@ -1,0 +1,46 @@
+name: Ontong official endpoint connectivity check
+on:
+  push:
+    branches: [ontong-finder-ci]
+    paths: ['.github/workflows/ontong-official-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check official HTTPS host and unauthenticated request behavior
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request, urllib.error, urllib.parse
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):return None
+          op=urllib.request.build_opener(NoRedirect)
+          base='https://appapi.nmcs.co.kr/'
+          # One ordinary request per endpoint, no credentials or session spoofing.
+          for path,method in [('', 'HEAD'), ('appApi/distanceMerchantList.do','POST'),('appApi/searchMerchantList.do','POST')]:
+              form=urllib.parse.urlencode({'siteNo':'1587649505796'}).encode() if method=='POST' else None
+              req=urllib.request.Request(base+path,data=form,method=method,headers={'Accept':'application/json','Content-Type':'application/x-www-form-urlencoded','User-Agent':'OntongFinder-connectivity-check/1.0'})
+              try:
+                  with op.open(req,timeout=12) as r:
+                      status=r.status; data=r.read(65536); ct=r.headers.get('Content-Type','')
+              except urllib.error.HTTPError as e:
+                  status=e.code;data=e.read(65536);ct=e.headers.get('Content-Type','')
+              except (urllib.error.URLError,TimeoutError,OSError) as e:
+                  print(json.dumps({'endpoint':path or '/','method':method,'network_error':str(e)},ensure_ascii=False));continue
+              out={'endpoint':path or '/','method':method,'http':status,'content_type':ct}
+              try:
+                  obj=json.loads(data)
+                  if isinstance(obj,dict):
+                      out['response_keys']=sorted(obj.keys())
+                      for key in ['resultCode','resultMessage','merchantListCnt']:
+                          value=obj.get(key)
+                          if isinstance(value,(str,int)):out[key]=str(value)[:160]
+                      out['merchant_list_present']=isinstance(obj.get('merchantList'),list)
+                  else:out['json_type']=type(obj).__name__
+              except (ValueError,UnicodeError):out['json']=False
+              print(json.dumps(out,ensure_ascii=False))
+          print('Connectivity diagnostic only; no authenticated query or claim of API usability.')
+          PY
