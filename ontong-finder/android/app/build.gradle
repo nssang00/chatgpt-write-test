@@ -1,8 +1,16 @@
 plugins { id 'com.android.application' }
+def endpoint = (System.getenv('ONTONG_SEARCH_ENDPOINT') ?: '').trim()
+if (endpoint) {
+    def uri = new URI(endpoint)
+    if (uri.scheme != 'https' || !uri.host || uri.userInfo || uri.query || uri.fragment || !uri.path?.endsWith('/v1/search')) {
+        throw new GradleException('ONTONG_SEARCH_ENDPOINT must be an HTTPS /v1/search endpoint without credentials')
+    }
+}
 android {
+ buildFeatures { buildConfig true }
  namespace 'kr.local.ontongfinder'
  compileSdk 35
- defaultConfig { applicationId 'kr.local.ontongfinder'; minSdk 26; targetSdk 34; versionCode 102; versionName '1.0-rc3' }
+ defaultConfig { applicationId 'kr.local.ontongfinder'; minSdk 26; targetSdk 34; versionCode 103; versionName '1.0-rc3.1'; buildConfigField 'String', 'DEFAULT_SEARCH_ENDPOINT', groovy.json.JsonOutput.toJson(endpoint) }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 dependencies { implementation 'org.maplibre.gl:android-sdk:11.8.0' }

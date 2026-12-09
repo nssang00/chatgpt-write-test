@@ -87,6 +87,8 @@ jobs:
               print(db.execute('select count(*),count(lat) from merchant').fetchone())
           PY
       - name: Build Android debug APK
+        env:
+          ONTONG_SEARCH_ENDPOINT: ${{ vars.ONTONG_SEARCH_ENDPOINT }}
         run: gradle -p android --no-daemon assembleDebug
       - name: Verify APK and embedded database
         run: |
@@ -106,7 +108,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: ontong-finder-1.0-rc3-${{ matrix.dataset }}-debug
+          name: ontong-finder-1.0-rc3.1-${{ matrix.dataset }}-debug
           path: ontong-finder/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
