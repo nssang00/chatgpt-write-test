@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ontong-finder-ci
+  group: ontong-finder-ci-${{ github.sha }}
   cancel-in-progress: true
 jobs:
   android:
@@ -84,7 +84,22 @@ jobs:
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: ontong-finder-1.0-rc1-${{ matrix.dataset }}-debug
+          name: ontong-finder-1.0-rc2-${{ matrix.dataset }}-debug
           path: ontong-finder/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 14
+      - name: Generate optional data update package
+        if: matrix.dataset == 'public'
+        run: |
+          if grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' merchants.date; then
+            python export_update.py android/app/src/main/assets/merchants.sqlite update-feed
+          else
+            echo "::warning::Unknown data date; update feed not exported"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: matrix.dataset == 'public'
+        with:
+          name: ontong-finder-update-feed
+          path: ontong-finder/update-feed/
+          if-no-files-found: warn
           retention-days: 14
