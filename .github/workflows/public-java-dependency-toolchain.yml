@@ -1,0 +1,45 @@
+name: Public Java dependency toolchain
+on:
+  push:
+    branches: [es-reconstruction-phase0]
+    paths: ['.github/workflows/public-java-dependency-toolchain.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+      - name: Download public libraries and compile smoke test
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sdkmanager 'build-tools;35.0.0' 'platforms;android-27'
+          mkdir -p public-tools/d8 public-tools/r8 work/classes
+          BASE=https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.8.6
+          for suffix in .jar -sources.jar .pom; do
+            curl -fSL "$BASE/gson-2.8.6$suffix" -o "public-tools/gson-2.8.6$suffix"
+          done
+          cp "$ANDROID_HOME/build-tools/35.0.0/lib/d8.jar" public-tools/r8.jar
+          cp "$ANDROID_HOME/platforms/android-27/android.jar" public-tools/android-27.jar
+          java -cp public-tools/r8.jar com.android.tools.r8.D8 --version
+          java -cp public-tools/r8.jar com.android.tools.r8.R8 --version
+          java -cp public-tools/r8.jar com.android.tools.r8.D8 --min-api 19 --lib public-tools/android-27.jar --output public-tools/d8 public-tools/gson-2.8.6.jar
+          printf '%s\n' 'public class Smoke { public static void main(String[] args) { String s = new com.google.gson.Gson().toJson("test"); if (!s.equals("\"test\"")) throw new AssertionError(s); } }' > work/Smoke.java
+          javac --release 8 -cp public-tools/gson-2.8.6.jar -d work/classes work/Smoke.java
+          java -cp work/classes:public-tools/gson-2.8.6.jar Smoke
+          jar cf work/smoke.jar -C work/classes .
+          printf '%s\n' '-keep public class Smoke { public static void main(java.lang.String[]); }' '-dontobfuscate' '-dontoptimize' '-keepattributes Signature,*Annotation*' > work/keep.pro
+          java -cp public-tools/r8.jar com.android.tools.r8.R8 --release --min-api 19 --lib public-tools/android-27.jar --pg-conf work/keep.pro --output public-tools/r8 work/smoke.jar public-tools/gson-2.8.6.jar
+          (cd public-tools && find . -type f -print0 | sort -z | xargs -0 sha256sum > /tmp/public-sha256 && cp /tmp/public-sha256 SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public-java-dependency-tools
+          path: public-tools/
