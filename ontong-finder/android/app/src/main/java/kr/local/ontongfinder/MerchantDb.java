@@ -12,6 +12,7 @@ import java.util.regex.*;
 final class MerchantDb {
  static class Row {
   long id;String key,name,address,category,district,source;Double lat,lon;double distance=Double.NaN;
+  Row(){}
   Row(Cursor c){id=c.getLong(0);key=c.getString(1);name=c.getString(2);address=c.getString(3);category=c.getString(4);district=c.getString(5);lat=c.isNull(6)?null:c.getDouble(6);lon=c.isNull(7)?null:c.getDouble(7);source=c.getString(8);}
  }
  static class ImportResult {int count,located,added,removed;}

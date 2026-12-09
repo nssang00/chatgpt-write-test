@@ -8,6 +8,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: ontong-finder-ci-${{ github.sha }}
   cancel-in-progress: true
@@ -19,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dataset: [smoke, import, public]
+        dataset: [smoke, import, public, seed]
     defaults:
       run:
         working-directory: ontong-finder
@@ -29,7 +30,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Test database construction
-        run: python -m unittest -v test_db
+        run: python -m unittest -v test_db test_search_server
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -64,6 +65,27 @@ jobs:
             echo "::warning::Coordinate source unavailable; list-only records remain searchable"
             python build_db.py --csv merchants.csv --out android/app/src/main/assets/merchants.sqlite --date "$(cat merchants.date)" --min 10000 --mode public
           fi
+      - name: Retrieve RC2 verified public snapshot for quick compatibility build
+        if: matrix.dataset == 'seed'
+        uses: actions/download-artifact@v4
+        with:
+          name: ontong-finder-1.0-rc2-public-debug
+          run-id: 48209383905
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ontong-finder/seed
+      - name: Extract and verify snapshot
+        if: matrix.dataset == 'seed'
+        run: |
+          python - <<'PY'
+          import pathlib,zipfile,sqlite3
+          target=pathlib.Path('android/app/src/main/assets/merchants.sqlite')
+          target.parent.mkdir(parents=True,exist_ok=True)
+          with zipfile.ZipFile('seed/app-debug.apk') as z:target.write_bytes(z.read('assets/merchants.sqlite'))
+          with sqlite3.connect(target) as db:
+              assert db.execute('pragma integrity_check').fetchone()[0]=='ok'
+              assert db.execute("select value from metadata where key='mode'").fetchone()[0]=='public'
+              print(db.execute('select count(*),count(lat) from merchant').fetchone())
+          PY
       - name: Build Android debug APK
         run: gradle -p android --no-daemon assembleDebug
       - name: Verify APK and embedded database
@@ -84,7 +106,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: ontong-finder-1.0-rc2-${{ matrix.dataset }}-debug
+          name: ontong-finder-1.0-rc3-${{ matrix.dataset }}-debug
           path: ontong-finder/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
