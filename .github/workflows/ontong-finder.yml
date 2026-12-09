@@ -108,7 +108,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: ontong-finder-1.0-rc3.1-${{ matrix.dataset }}-debug
+          name: ontong-finder-1.0-rc3.2-${{ matrix.dataset }}-debug
           path: ontong-finder/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14

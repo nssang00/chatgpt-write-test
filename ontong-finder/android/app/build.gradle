@@ -10,7 +10,7 @@ android {
  buildFeatures { buildConfig true }
  namespace 'kr.local.ontongfinder'
  compileSdk 35
- defaultConfig { applicationId 'kr.local.ontongfinder'; minSdk 26; targetSdk 34; versionCode 103; versionName '1.0-rc3.1'; buildConfigField 'String', 'DEFAULT_SEARCH_ENDPOINT', groovy.json.JsonOutput.toJson(endpoint) }
+ defaultConfig { applicationId 'kr.local.ontongfinder'; minSdk 26; targetSdk 34; versionCode 104; versionName '1.0-rc3.2'; buildConfigField 'String', 'DEFAULT_SEARCH_ENDPOINT', groovy.json.JsonOutput.toJson(endpoint) }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 dependencies { implementation 'org.maplibre.gl:android-sdk:11.8.0' }

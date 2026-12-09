@@ -20,3 +20,8 @@ No live requests to private merchant/authentication services were made. No third
 2. Validate a small authorized name/nearby/detail request and error/session expiry behavior; compare actual results with official app.
 3. Implement provider-specific response mapping, pagination, credential handling, date/source semantics and failure UI. Exclude payment endpoints.
 4. Test on Android with permitted access. Only then set the verified provider as default and label results official live.
+
+## Additional manifest and activity review
+Decoded the supplied APK manifest using JADX 1.5.7. Package kr.co.nmcs.daejeonpay. Exported IntroActivity is MAIN/LAUNCHER. Exported SchemeActivity receives app deep links and forwards to IntroActivity or the main UI; the inspected code calls startActivity and finish, not an authentication-result callback. No exported account authenticator or documented external login-result interface was identified in the manifest. This does not rule out an unpublished partner integration.
+The prior direct connectivity check (run 48253833127) returned HTTP 200, resultCode 4200 for search without session and resultCode 9000 for incomplete distance search. No authenticated merchant request has been verified.
+RC3.2 adds a user-initiated official-app launcher, with a clear disclosure that login and merchant lookup remain inside that official app. No session import, fake login form, access to private preferences, token sharing or new payment behavior. This is a fallback, NOT integrated authentication. The configured remote search contract remains unchanged.
