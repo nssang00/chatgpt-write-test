@@ -1,0 +1,45 @@
+name: Beauty SDK v15 landmark export
+on:
+  push:
+    branches: [beauty-sdk-v15-integration]
+    paths: ['.github/workflows/beauty-v15-landmarks.yml']
+permissions:
+  contents: read
+jobs:
+  landmarks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pinned inference dependencies
+        run: pip install mediapipe==0.10.21 'numpy<2' opencv-contrib-python==4.11.0.86 scikit-image==0.25.2
+      - name: Infer real landmarks and export public sample
+        run: |
+          mkdir -p evidence
+          curl --fail --location --retry 2 -o face_landmarker.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+          python - <<'PY'
+          import cv2, numpy as np, json, hashlib, mediapipe as mp
+          from skimage import data
+          from mediapipe.tasks import python
+          from mediapipe.tasks.python import vision
+          im=cv2.resize(data.astronaut()[20:225,125:330],(615,615),interpolation=cv2.INTER_CUBIC)
+          opts=vision.FaceLandmarkerOptions(base_options=python.BaseOptions(model_asset_path='face_landmarker.task'),num_faces=1)
+          with vision.FaceLandmarker.create_from_options(opts) as lm:
+              r=lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB,data=np.ascontiguousarray(im)))
+          pts=np.array([[p.x*615,p.y*615,p.z*615] for p in r.face_landmarks[0]])
+          assert pts.shape==(478,3) and np.isfinite(pts).all()
+          cv2.imwrite('evidence/sample.png',cv2.cvtColor(im,cv2.COLOR_RGB2BGR))
+          raw=open('evidence/sample.png','rb').read()
+          doc=dict(width=615,height=615,source='scikit-image astronaut crop [20:225,125:330], cubic 3x',sha256=hashlib.sha256(raw).hexdigest(),points=pts.tolist())
+          open('evidence/landmarks.json','w').write(json.dumps(doc))
+          print('LANDMARKS',len(pts),'SHA256',doc['sha256'])
+          import base64
+          # Compact exact float32 coordinates for reproducible local integration.
+          print('POINTS_B64',base64.b64encode(pts.astype('<f4').tobytes()).decode())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beauty-v15-landmarks
+          path: evidence/
