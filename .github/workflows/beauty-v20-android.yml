@@ -18,10 +18,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Android toolchain
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+      - uses: android-actions/setup-android@v3
       - name: Generate preview project
         run: bash android-gles-preview/generate.sh
+      - name: Android toolchain
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
       - name: Fetch official Face Landmarker model
         run: |
           mkdir -p android-gles-preview/app/src/main/assets
@@ -48,6 +49,7 @@ jobs:
           name: beauty-v20-android-preview
           path: android-gles-preview/app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: beauty-v20-preview-source
           path: |
