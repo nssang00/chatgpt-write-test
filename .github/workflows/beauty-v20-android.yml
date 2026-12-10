@@ -19,7 +19,9 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Generate preview project
-        run: bash android-gles-preview/generate.sh
+        run: |
+          bash android-gles-preview/generate.sh
+          printf 'android.useAndroidX=true\n' > android-gles-preview/gradle.properties
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools'
@@ -57,6 +59,7 @@ jobs:
           path: |
             android-gles-preview/generate.sh
             android-gles-preview/*.gradle
+            android-gles-preview/gradle.properties
             android-gles-preview/app/build.gradle
             android-gles-preview/app/src/main/AndroidManifest.xml
             android-gles-preview/app/src/main/cpp/
