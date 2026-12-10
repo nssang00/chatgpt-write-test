@@ -1,0 +1,69 @@
+name: Beauty additional video and portrait samples
+on:
+  push:
+    branches: [beauty-sdk-v17-video-validation]
+    paths: ['.github/workflows/beauty-v17-more.yml']
+permissions:
+  contents: read
+jobs:
+  samples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install 'numpy<2' mediapipe==0.10.21 opencv-contrib-python==4.11.0.86
+      - run: |
+          mkdir output
+          curl -fL --retry 2 https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task -o model.task
+          python - <<'PY'
+          import cv2,numpy as np,mediapipe as mp,json,hashlib,urllib.request,urllib.parse,pathlib
+          from mediapipe.tasks import python
+          from mediapipe.tasks.python import vision
+          samples=[("Sasha speaking Picard.webm",None),("WIKITONGUES- Sam speaking English.webm",None),("business-person.png","https://storage.googleapis.com/mediapipe-assets/business-person.png")]
+          report=[]
+          for i,(name,url) in enumerate(samples):
+           try:
+            if not url:
+             key=name.replace(" ","_");md=hashlib.md5(key.encode()).hexdigest()
+             url=f"https://upload.wikimedia.org/wikipedia/commons/{md[0]}/{md[:2]}/{urllib.parse.quote(key)}"
+            req=urllib.request.Request(url,headers={"User-Agent":"BeautySDKTest/1.0 (public sample landmark validation)"})
+            with urllib.request.urlopen(req,timeout=40) as res:raw=res.read(40*1024*1024+1)
+            if len(raw)>40*1024*1024:raise ValueError("size")
+            path=pathlib.Path(f"source{i}"+pathlib.Path(name).suffix);path.write_bytes(raw)
+            out=pathlib.Path(f"output/clip{i}");out.mkdir()
+            video=name.endswith(".webm");entries=[]
+            opt=vision.FaceLandmarkerOptions(base_options=python.BaseOptions(model_asset_path="model.task"),running_mode=vision.RunningMode.VIDEO,num_faces=1)
+            with vision.FaceLandmarker.create_from_options(opt) as lm:
+             if video:
+              cap=cv2.VideoCapture(str(path));fps=cap.get(cv2.CAP_PROP_FPS)
+              if not fps or fps<1:raise ValueError("fps")
+              idx=0;next_t=5000
+             else:fps=1
+             while len(entries)<(36 if video else 1):
+              if video:
+               ok,im=cap.read()
+               if not ok:break
+               t=round(idx*1000/fps);idx+=1
+               if t<next_t:continue
+               next_t+=1000/12
+              else:im=cv2.imread(str(path));t=0
+              if im is None:raise ValueError("decode")
+              h,w=im.shape[:2];s=min(1,640/max(h,w));im=cv2.resize(im,(max(2,round(w*s/2)*2),max(2,round(h*s/2)*2)),interpolation=cv2.INTER_AREA);h,w=im.shape[:2]
+              q=lm.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB,data=cv2.cvtColor(im,cv2.COLOR_BGR2RGB)),t)
+              pts=[[p.x*w,p.y*h,p.z*w] for p in q.face_landmarks[0]] if q.face_landmarks else []
+              fn=f"{len(entries):03}.png";cv2.imwrite(str(out/fn),im)
+              entries.append(dict(file=fn,timestamp_ms=t,points=pts,pixel_sha256=hashlib.sha256(im.tobytes()).hexdigest()))
+             if video:cap.release()
+            (out/"frames.json").write_text(json.dumps(dict(source=name,url=url,fps=12 if video else 1,width=w,height=h,frames=entries)))
+            report.append(dict(source=name,frames=len(entries),detected=sum(bool(x["points"]) for x in entries)))
+           except Exception as e:report.append(dict(source=name,error=str(e)))
+          print(json.dumps(report));pathlib.Path("output/report.json").write_text(json.dumps(report))
+          if not any(x.get("detected",0)>0 for x in report):raise RuntimeError("no detected samples")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: beauty-more-samples
+          path: output
