@@ -1,0 +1,70 @@
+name: Beauty SDK v2.1 full Android engine
+on:
+  push:
+    branches: [beauty-sdk-v21-camera-validation]
+    paths: ['.github/workflows/beauty-v21-full.yml','android-gles-preview/full-core-source.b64','android-gles-preview/full_upgrade.py']
+permissions:
+  contents: read
+jobs:
+  full:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Generate and integrate projects
+        run: |
+          bash android-gles-preview/generate.sh
+          printf 'android.useAndroidX=true\n' > android-gles-preview/gradle.properties
+          python android-gles-preview/upgrade_v21.py
+          base64 -d android-gles-preview/full-core-source.b64 > full-core.zip
+          echo '259d55636899446ce35703cee1eb1096798003ee627ad0d032a7e665e40c5fd4  full-core.zip' | sha256sum -c
+          unzip -q full-core.zip -d full
+          python android-gles-preview/full_upgrade.py
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Android toolchain
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+      - name: Fetch official model
+        run: |
+          curl --fail --location --retry 2 https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task -o full/android/app/src/main/assets/face_landmarker.task
+      - name: Build full debug APK
+        working-directory: full/android
+        run: gradle --no-daemon :app:assembleDebug
+      - name: Verify APK structure and signature
+        run: |
+          python - <<'PY'
+          import zipfile,pathlib
+          p=pathlib.Path('full/android/app/build/outputs/apk/debug/app-debug.apk')
+          with zipfile.ZipFile(p) as z:
+            assert z.testzip() is None
+            assert 'assets/face_landmarker.task' in z.namelist()
+            for name in ['libbeauty_native.so','libbeauty_gles.so','libmediapipe_tasks_vision_jni.so']:
+              assert 'lib/arm64-v8a/'+name in z.namelist()
+          print('APK validated',p.stat().st_size)
+          PY
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose full/android/app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beauty-v21-full-apk
+          path: full/android/app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: beauty-v21-full-source
+          path: |
+            full/android/*.gradle
+            full/android/gradle.properties
+            full/android/app/build.gradle
+            full/android/app/src/main/AndroidManifest.xml
+            full/android/app/src/main/cpp/
+            full/android/app/src/main/java/
+            full/include/
+            full/src/
