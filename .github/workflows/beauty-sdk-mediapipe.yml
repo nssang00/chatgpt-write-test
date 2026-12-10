@@ -1,0 +1,20 @@
+name: Beauty SDK MediaPipe smoke
+on:
+  push:
+    branches: [beauty-sdk-v14-validation]
+    paths: ['.github/workflows/beauty-sdk-mediapipe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  landmarks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install "numpy<2" "mediapipe==0.10.21" "opencv-contrib-python==4.11.0.86" "scikit-image==0.25.2"
+      - run: curl --fail --location --retry 2 https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task -o face_landmarker.task
+      - run: python beauty-sdk-validation/mediapipe_smoke.py
