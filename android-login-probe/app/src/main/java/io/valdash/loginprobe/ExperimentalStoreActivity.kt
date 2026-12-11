@@ -145,7 +145,7 @@ class ExperimentalStoreActivity : Activity() {
             val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                 as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText(
-                "VAL DASH OAuth 진단", "VAL_DASH_v1.3.1: " + lastSafeDiagnostic
+                "VAL DASH 진단", "VAL_DASH_v1.3.4: " + lastSafeDiagnostic
             ))
             android.widget.Toast.makeText(
                 this, "오류 코드만 복사했습니다.", android.widget.Toast.LENGTH_SHORT
@@ -345,6 +345,10 @@ class ExperimentalStoreActivity : Activity() {
 
     private class StoreFailure(val category: String, val status: Int = 0): Exception(category)
 
+    // Validate HTTP field values locally without disclosing credentials or their contents.
+    private fun validHeaderValue(value: String?): Boolean =
+        !value.isNullOrBlank() && value.all { it.code in 33..126 }
+
     private fun getJson(
         endpoint: String, method: String = "GET",
         token: String? = null, entitlement: String? = null,
@@ -358,6 +362,15 @@ class ExperimentalStoreActivity : Activity() {
             "valorant-api.com", "pd.kr.a.pvp.net", "pd.ap.a.pvp.net",
             "pd.na.a.pvp.net", "pd.eu.a.pvp.net"
         )) throw StoreFailure("UNEXPECTED_HOST")
+        if (token != null && !validHeaderValue(token)) throw StoreFailure("LOCAL_AUTH_HEADER_INVALID")
+        if (entitlement != null && !validHeaderValue(entitlement)) throw StoreFailure("LOCAL_ENTITLEMENTS_HEADER_INVALID")
+        if (version != null && !validHeaderValue(version)) throw StoreFailure("LOCAL_CLIENT_VERSION_INVALID")
+        val isStorefront = host.startsWith("pd.")
+        if (isStorefront) {
+            if (token == null || entitlement == null || version == null) {
+                throw StoreFailure("LOCAL_REQUIRED_HEADER_MISSING")
+            }
+        }
         val conn = url.openConnection() as HttpsURLConnection
         conn.connectTimeout = 12000
         conn.readTimeout = 15000
@@ -367,7 +380,7 @@ class ExperimentalStoreActivity : Activity() {
         if (token != null) conn.setRequestProperty("Authorization", "Bearer " + token)
         if (entitlement != null) conn.setRequestProperty("X-Riot-Entitlements-JWT", entitlement)
         if (version != null) conn.setRequestProperty("X-Riot-ClientVersion", version)
-        if (host.startsWith("pd.")) {
+        if (isStorefront) {
             // Required by the unofficial storefront schema. Identify the actual
             // Android companion platform; never claim to be a Windows Riot client.
             val platformInfo = JSONObject()
@@ -378,11 +391,21 @@ class ExperimentalStoreActivity : Activity() {
             val encoded = Base64.getEncoder().encodeToString(
                 platformInfo.toString().toByteArray(Charsets.UTF_8)
             )
+            // Only an encoding/structure check, not proof of server-side support.
+            val roundTrip = JSONObject(String(Base64.getDecoder().decode(encoded), Charsets.UTF_8))
+            if (roundTrip.optString("platformType") != "MOBILE" ||
+                roundTrip.optString("platformOS") != "Android" ||
+                roundTrip.optString("platformOSVersion").isBlank()) {
+                conn.disconnect()
+                throw StoreFailure("LOCAL_PLATFORM_HEADER_INVALID")
+            }
             conn.setRequestProperty("X-Riot-ClientPlatform", encoded)
+            conn.setRequestProperty("User-Agent", "VAL-DASH/1.3.4 (Android)")
         }
         if (method == "POST") {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json")
+            conn.setFixedLengthStreamingMode(2) // UTF-8 bytes of the existing empty JSON object.
         }
         try {
             if (method == "POST") conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
@@ -394,9 +417,14 @@ class ExperimentalStoreActivity : Activity() {
                     val stream = conn.errorStream
                     if (stream == null) null else {
                         val body = stream.bufferedReader(Charsets.UTF_8).use { reader ->
-                            val chars = CharArray(2048)
-                            val len = reader.read(chars)
-                            if (len > 0) String(chars, 0, len) else ""
+                            val body = StringBuilder()
+                            val chars = CharArray(512)
+                            while (body.length < 2048) {
+                                val len = reader.read(chars, 0, minOf(chars.size, 2048 - body.length))
+                                if (len <= 0) break
+                                body.append(chars, 0, len)
+                            }
+                            body.toString()
                         }
                         val obj = JSONObject(body)
                         val raw = obj.optString("errorCode")
@@ -494,6 +522,7 @@ class ExperimentalStoreActivity : Activity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     working = false
                     reload.isEnabled = true
+                    lastSafeDiagnostic = "STOREFRONT/SUCCESS"
                     stateText.text = "실제 상점 응답 수신 · " + riotId +
                         " · " + offers.size + "개" +
                         (remaining?.let { " · 약 " + (it / 3600) + "시간 후 갱신" } ?: "")
@@ -504,11 +533,15 @@ class ExperimentalStoreActivity : Activity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     working = false
                     reload.isEnabled = accessToken != null
+                    lastSafeDiagnostic = step + "/" + failure.category +
+                        (if (failure.status != 0) "/" + failure.status else "")
                     stateText.text = "연동 실패: " + step + " / " + failure.category +
                         (if (failure.status != 0) " (" + failure.status + ")" else "")
                     results.removeAllViews()
                     results.addView(label(
-                        "로그인과 상점 API는 별도 권한입니다. 이 오류가 보이면 상점 조회에 성공한 것이 아닙니다.",
+                        if (step == "STOREFRONT" && failure.category == "HTTP_ERROR/INVALID_HEADERS")
+                            "서버가 요청 헤더를 거부했습니다. 로컬 헤더 형식 검사는 통과했으나 Android 플랫폼 또는 API 권한 지원 여부는 확인되지 않았습니다. 반복 조회로 해결된다는 보장은 없습니다."
+                        else "로그인과 상점 API는 별도 권한입니다. 이 오류가 보이면 상점 조회에 성공한 것이 아닙니다.",
                         13f, faded
                     ))
                 }
@@ -517,6 +550,7 @@ class ExperimentalStoreActivity : Activity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     working = false
                     reload.isEnabled = accessToken != null
+                    lastSafeDiagnostic = step + "/NETWORK_OR_SCHEMA_ERROR"
                     stateText.text = "연동 실패: " + step + " / NETWORK_OR_SCHEMA_ERROR"
                     results.removeAllViews()
                 }
@@ -583,6 +617,7 @@ class ExperimentalStoreActivity : Activity() {
         expiresAt = 0L
         authConsumed = false
         working = false
+        lastSafeDiagnostic = "NOT_ATTEMPTED"
         dismissWebView()
     }
 

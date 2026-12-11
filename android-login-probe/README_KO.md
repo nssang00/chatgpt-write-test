@@ -92,3 +92,12 @@ APK에서 확인된 순서: WebView -> auth.riotgames.com/authorize -> playvalor
 - `X-Riot-ClientPlatform` 헤더에는 **실제 실행 기기의 Android 플랫폼 정보**를 Base64 인코딩하여 넣습니다. PC/Windows 클라이언트를 사칭하지 않습니다. 서버가 Android 플랫폼 정보를 허용하는지는 검증되지 않았습니다.
 - HTTP 오류 응답에 `errorCode` 또는 `code`라는 단순 대문자·숫자·밑줄 형태의 기계 코드가 있으면 사용자 화면에만 오류 분류를 표시합니다. 응답 본문, 상세 메시지, ID, 토큰은 로그·디스크·GitHub에 저장하거나 노출하지 않습니다.
 - 실제 개인 상점 오퍼 조회가 성공한 것이 아니며, 공식 Riot API로 지원되는 기능도 아닙니다. 실패 시 같은 요청을 자동 반복하지 않습니다.
+
+## v1.3.4 — INVALID_HEADERS 진단 및 요청 형식 검증
+
+- v1.3.3 실기기에서 `STOREFRONT / HTTP_ERROR / INVALID_HEADERS (400)` 확인.
+- GO VAL DEX 문자열에서 Riot 헤더 이름과 PC/Windows 클라이언트 식별 문자열의 존재를 확인했습니다. 실제 서버 수락 조건은 확인되지 않았습니다.
+- VAL DASH는 실제 Android 플랫폼 정보를 유지하며 앱 자체 User-Agent를 사용합니다. 다른 클라이언트의 식별값을 복제하지 않습니다.
+- 인증/Entitlements/버전 헤더 값의 공백 및 제어문자 검사, 플랫폼 Base64/JSON 왕복 검사, POST 본문 길이 명시를 추가했습니다. 서버가 지원하는지 확인하는 검사는 아닙니다.
+- 진단 복사 기능에 실제 실패 단계, 안전한 오류 코드, HTTP 상태 및 현재 버전을 반영합니다. 인증 정보는 복사하지 않습니다.
+- 서버의 INVALID_HEADERS 거부 원인은 미확정이며 개인 상점 성공을 보장하지 않습니다. 다음 단계는 v1.3.4 실기기 진단 확인입니다.
