@@ -1,0 +1,51 @@
+name: Check public Daejeon merchant search
+on:
+  push:
+    branches: [ontong-finder-ci]
+    paths: ['.github/workflows/ontong-public-web-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public-search:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install playwright==1.65.3
+          python -m playwright install chromium
+      - name: Test ordinary public browser search without signing in
+        run: |
+          python - <<'PY'
+          import json, re
+          from urllib.parse import urlsplit
+          from playwright.sync_api import sync_playwright
+          url='https://cdn.nmcs.co.kr/zdata/merchant/20260331/daejeon_market_list.html'
+          with sync_playwright() as p:
+              browser=p.chromium.launch(headless=True)
+              page=browser.new_page()
+              stage='load'; traffic=[]
+              def response(r):
+                  u=urlsplit(r.url)
+                  if u.scheme in ('https','http') and r.request.resource_type in ('document','script','xhr','fetch'):
+                      traffic.append(dict(stage=stage,host=u.hostname,path=u.path,status=r.status,kind=r.request.resource_type,method=r.request.method))
+              page.on('response',response)
+              r=page.goto(url,wait_until='networkidle',timeout=60000)
+              print('PAGE_HTTP',r.status)
+              print('PAGE_TITLE',page.title())
+              print('SCRIPTS',json.dumps(page.locator('script[src]').evaluate_all("(els)=>els.map(e=>new URL(e.src).origin+new URL(e.src).pathname)"),ensure_ascii=False))
+              print('INITIAL',json.dumps(page.locator('body').inner_text().splitlines()[:18],ensure_ascii=False))
+              stage='search'
+              page.get_by_placeholder('가맹점명 또는 주소를 입력하세요').fill('스타벅스')
+              page.get_by_role('button',name='검색',exact=True).click()
+              page.wait_for_timeout(4000)
+              print('SEARCH_SUMMARY',json.dumps([x for x in page.locator('body').inner_text().splitlines() if '검색 결과' in x][:4],ensure_ascii=False))
+              print('TABLE_ROWS',page.locator('tbody tr').count())
+              print('COLUMNS',json.dumps(page.locator('thead th').all_inner_texts(),ensure_ascii=False))
+              print('RESULT_PRESENT',page.locator('tbody').inner_text().find('스타벅스')>=0 if page.locator('tbody').count()==1 else False)
+              print('TRAFFIC',json.dumps(traffic,ensure_ascii=False))
+              browser.close()
+          PY
