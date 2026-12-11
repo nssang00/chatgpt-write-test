@@ -367,6 +367,19 @@ class ExperimentalStoreActivity : Activity() {
         if (token != null) conn.setRequestProperty("Authorization", "Bearer " + token)
         if (entitlement != null) conn.setRequestProperty("X-Riot-Entitlements-JWT", entitlement)
         if (version != null) conn.setRequestProperty("X-Riot-ClientVersion", version)
+        if (host.startsWith("pd.")) {
+            // Required by the unofficial storefront schema. Identify the actual
+            // Android companion platform; never claim to be a Windows Riot client.
+            val platformInfo = JSONObject()
+                .put("platformType", "MOBILE")
+                .put("platformOS", "Android")
+                .put("platformOSVersion", android.os.Build.VERSION.RELEASE ?: "Unknown")
+                .put("platformChipset", "Unknown")
+            val encoded = Base64.getEncoder().encodeToString(
+                platformInfo.toString().toByteArray(Charsets.UTF_8)
+            )
+            conn.setRequestProperty("X-Riot-ClientPlatform", encoded)
+        }
         if (method == "POST") {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json")
@@ -374,7 +387,26 @@ class ExperimentalStoreActivity : Activity() {
         try {
             if (method == "POST") conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
             val status = conn.responseCode
-            if (status !in 200..299) throw StoreFailure("HTTP_ERROR", status)
+            if (status !in 200..299) {
+                // Only a short, strictly formatted machine error code is exposed.
+                // Do not collect response body, message, user ID, cookies or token.
+                val errorCode = try {
+                    val stream = conn.errorStream
+                    if (stream == null) null else {
+                        val body = stream.bufferedReader(Charsets.UTF_8).use { reader ->
+                            val chars = CharArray(2048)
+                            val len = reader.read(chars)
+                            if (len > 0) String(chars, 0, len) else ""
+                        }
+                        val obj = JSONObject(body)
+                        val raw = obj.optString("errorCode")
+                            .ifBlank { obj.optString("code") }
+                        raw.takeIf { it.matches(Regex("^[A-Z][A-Z0-9_]{2,48}$")) }
+                    }
+                } catch (_: Exception) { null }
+                val category = "HTTP_ERROR" + (errorCode?.let { "/" + it } ?: "")
+                throw StoreFailure(category, status)
+            }
             val response = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             return JSONObject(response)
         } finally { conn.disconnect() }

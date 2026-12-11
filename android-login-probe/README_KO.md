@@ -84,3 +84,11 @@ APK에서 확인된 순서: WebView -> auth.riotgames.com/authorize -> playvalor
 - `nonce`는 이전과 같이 `SecureRandom`으로 생성하며, GO VAL APK의 고정 문자열을 재현하지 않습니다.
 - 기존 `AUTH_CALLBACK/invalid_request`를 이 수정으로 해결할 수 있다는 보장은 없습니다. Riot 인증 클라이언트 권한이나 OAuth 정책 때문일 수도 있습니다.
 - 계정·개인 상점에 대한 공식 접근 권한은 여전히 없고, 실계정 인증/상점 조회는 검증되지 않았습니다.
+
+## v1.3.3 — 개인 상점 HTTP 400 요청 형식 진단
+
+- 사용자 실기기 결과 `STOREFRONT / HTTP_ERROR (400)`를 바탕으로, 비공식 Storefront v3 요구사항을 코드와 비교했습니다.
+- `POST`와 빈 JSON 본문 `{}`는 문서의 예제와 일치하며, 기존 코드의 Riot API 헤더에서 **`X-Riot-ClientPlatform`만 누락**되어 있었습니다.
+- `X-Riot-ClientPlatform` 헤더에는 **실제 실행 기기의 Android 플랫폼 정보**를 Base64 인코딩하여 넣습니다. PC/Windows 클라이언트를 사칭하지 않습니다. 서버가 Android 플랫폼 정보를 허용하는지는 검증되지 않았습니다.
+- HTTP 오류 응답에 `errorCode` 또는 `code`라는 단순 대문자·숫자·밑줄 형태의 기계 코드가 있으면 사용자 화면에만 오류 분류를 표시합니다. 응답 본문, 상세 메시지, ID, 토큰은 로그·디스크·GitHub에 저장하거나 노출하지 않습니다.
+- 실제 개인 상점 오퍼 조회가 성공한 것이 아니며, 공식 Riot API로 지원되는 기능도 아닙니다. 실패 시 같은 요청을 자동 반복하지 않습니다.
