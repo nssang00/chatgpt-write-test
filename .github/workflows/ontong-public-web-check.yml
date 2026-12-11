@@ -38,7 +38,15 @@ jobs:
               print('PAGE_TITLE',page.title())
               print('SCRIPTS',json.dumps(page.locator('script[src]').evaluate_all("(els)=>els.map(e=>new URL(e.src).origin+new URL(e.src).pathname)"),ensure_ascii=False))
               print('INITIAL',json.dumps(page.locator('body').inner_text().splitlines()[:18],ensure_ascii=False))
+              print('HTML_LENGTH',len(page.content()))
+              print('INLINE_SCRIPT_LENGTHS',page.locator('script:not([src])').evaluate_all("(els)=>els.map(e=>e.textContent.length)"))
               stage='search'
+              for term in ['성심당','대전','약국','편의점','중앙로']:
+                  page.get_by_placeholder('가맹점명 또는 주소를 입력하세요').fill(term)
+                  page.get_by_role('button',name='검색',exact=True).click()
+                  page.wait_for_timeout(300)
+                  print('PROBE',json.dumps({'term':term,'summary':[x for x in page.locator('body').inner_text().splitlines() if '검색 결과' in x][:3],'rows':page.locator('tbody tr').count(),'first_name':page.locator('tbody tr td').first.inner_text()[:100]},ensure_ascii=False))
+              print('SCRIPT_FLAGS',json.dumps(page.locator('script:not([src])').evaluate_all("(els)=>els.map(e=>({length:e.textContent.length,hasFetch:/fetch\\s*\\(/.test(e.textContent),hasGrade:/cashback|grade|캐시백|등급/i.test(e.textContent),hasData:/merchant|가맹점/i.test(e.textContent)}))")))
               page.get_by_placeholder('가맹점명 또는 주소를 입력하세요').fill('스타벅스')
               page.get_by_role('button',name='검색',exact=True).click()
               page.wait_for_timeout(4000)
