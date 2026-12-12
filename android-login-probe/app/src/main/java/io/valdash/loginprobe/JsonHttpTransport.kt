@@ -8,7 +8,8 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal class StoreFailure(val category: String, val status: Int = 0) : Exception(category)
+internal class StoreFailure(val category: String, val status: Int = 0,
+    val namedHeaders: List<String> = emptyList()) : Exception(category)
 
 internal class TransportResponse(val status: Int, val body: String)
 

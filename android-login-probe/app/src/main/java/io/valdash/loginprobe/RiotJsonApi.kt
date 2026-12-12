@@ -62,7 +62,8 @@ internal class RiotJsonApi(private val androidRelease: () -> String) {
                 obj.optString("errorCode").ifBlank { obj.optString("code") }
                     .takeIf { it.matches(Regex("^[A-Z][A-Z0-9_]{2,48}$")) }
             } catch (_: Exception) { null }
-            throw StoreFailure("HTTP_ERROR" + (code?.let { "/" + it } ?: ""), response.status)
+            val names = if (code == "INVALID_HEADERS") SafeHeaderDiagnostic.namedHeaders(response.body) else emptyList()
+            throw StoreFailure("HTTP_ERROR" + (code?.let { "/" + it } ?: ""), response.status, names)
         }
         return JSONObject(response.body)
     }

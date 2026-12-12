@@ -144,7 +144,7 @@ class ExperimentalStoreActivity : Activity() {
             val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                 as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText(
-                "VAL DASH 진단", "VAL_DASH_v1.3.5: " + lastSafeDiagnostic
+                "VAL DASH 진단", "VAL_DASH_v1.3.6: " + lastSafeDiagnostic
             ))
             android.widget.Toast.makeText(
                 this, "오류 코드만 복사했습니다.", android.widget.Toast.LENGTH_SHORT
@@ -367,6 +367,7 @@ class ExperimentalStoreActivity : Activity() {
         stateText.text = "개인 상점 API 요청 중 (" + shard.uppercase(Locale.ROOT) + ")"
         executor.execute {
             var step = "ACCOUNT"
+            var safePublicVersion = "UNAVAILABLE"
             try {
                 var id = puuid
                 var jwt = entitlements
@@ -392,6 +393,7 @@ class ExperimentalStoreActivity : Activity() {
                 val version = getJson("https://valorant-api.com/v1/version")
                     .getJSONObject("data").getString("riotClientVersion")
                 if (version.isBlank()) throw StoreFailure("NO_CLIENT_VERSION")
+                safePublicVersion = SafeHeaderDiagnostic.publicVersion(version)
                 // Read-only request to an unofficial VALORANT client endpoint.
                 step = "STOREFRONT"
                 // Snapshot the existing values for this user-initiated request only.
@@ -446,13 +448,16 @@ class ExperimentalStoreActivity : Activity() {
                     working = false
                     reload.isEnabled = accessToken != null
                     lastSafeDiagnostic = step + "/" + failure.category +
-                        (if (failure.status != 0) "/" + failure.status else "")
+                        (if (failure.status != 0) "/" + failure.status else "") +
+                        (if (step == "STOREFRONT" && failure.category == "HTTP_ERROR/INVALID_HEADERS")
+                            "\nSERVER_NAMED_HEADERS=" + (failure.namedHeaders.takeIf { it.isNotEmpty() }?.joinToString(",") ?: "NOT_PROVIDED") +
+                            "\nPUBLIC_CLIENT_VERSION=" + safePublicVersion else "")
                     stateText.text = "연동 실패: " + step + " / " + failure.category +
                         (if (failure.status != 0) " (" + failure.status + ")" else "")
                     results.removeAllViews()
                     results.addView(label(
                         if (step == "STOREFRONT" && failure.category == "HTTP_ERROR/INVALID_HEADERS")
-                            "서버가 요청 헤더를 거부했습니다. 로컬 헤더 형식 검사는 통과했으나 Android 플랫폼 또는 API 권한 지원 여부는 확인되지 않았습니다. 반복 조회로 해결된다는 보장은 없습니다."
+                            "서버가 요청 헤더를 거부했습니다.\n서버가 명시한 헤더: " + (failure.namedHeaders.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "확인되지 않음") + "\n공개 버전 API 값: " + safePublicVersion + "\n서버 허용 조건은 확인되지 않았습니다."
                         else "로그인과 상점 API는 별도 권한입니다. 이 오류가 보이면 상점 조회에 성공한 것이 아닙니다.",
                         13f, faded
                     ))
