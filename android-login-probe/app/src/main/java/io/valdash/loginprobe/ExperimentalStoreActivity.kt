@@ -29,7 +29,6 @@ import android.widget.Spinner
 import android.widget.ArrayAdapter
 import android.widget.TextView
 import org.json.JSONObject
-import java.net.HttpURLConnection
 import java.net.URL
 import java.security.SecureRandom
 import java.util.Base64
@@ -145,7 +144,7 @@ class ExperimentalStoreActivity : Activity() {
             val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                 as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText(
-                "VAL DASH 진단", "VAL_DASH_v1.3.4: " + lastSafeDiagnostic
+                "VAL DASH 진단", "VAL_DASH_v1.3.5: " + lastSafeDiagnostic
             ))
             android.widget.Toast.makeText(
                 this, "오류 코드만 복사했습니다.", android.widget.Toast.LENGTH_SHORT
@@ -343,102 +342,15 @@ class ExperimentalStoreActivity : Activity() {
         scroll?.visibility = View.VISIBLE
     }
 
-    private class StoreFailure(val category: String, val status: Int = 0): Exception(category)
-
-    // Validate HTTP field values locally without disclosing credentials or their contents.
-    private fun validHeaderValue(value: String?): Boolean =
-        !value.isNullOrBlank() && value.all { it.code in 33..126 }
+    private val jsonApi = RiotJsonApi(
+        androidRelease = { android.os.Build.VERSION.RELEASE ?: "Unknown" }
+    )
 
     private fun getJson(
         endpoint: String, method: String = "GET",
         token: String? = null, entitlement: String? = null,
         version: String? = null
-    ): JSONObject {
-        val url = URL(endpoint)
-        if (url.protocol != "https") throw StoreFailure("HTTPS_REQUIRED")
-        val host = url.host.lowercase(Locale.ROOT)
-        if (host !in setOf(
-            "auth.riotgames.com", "entitlements.auth.riotgames.com",
-            "valorant-api.com", "pd.kr.a.pvp.net", "pd.ap.a.pvp.net",
-            "pd.na.a.pvp.net", "pd.eu.a.pvp.net"
-        )) throw StoreFailure("UNEXPECTED_HOST")
-        if (token != null && !validHeaderValue(token)) throw StoreFailure("LOCAL_AUTH_HEADER_INVALID")
-        if (entitlement != null && !validHeaderValue(entitlement)) throw StoreFailure("LOCAL_ENTITLEMENTS_HEADER_INVALID")
-        if (version != null && !validHeaderValue(version)) throw StoreFailure("LOCAL_CLIENT_VERSION_INVALID")
-        val isStorefront = host.startsWith("pd.")
-        if (isStorefront) {
-            if (token == null || entitlement == null || version == null) {
-                throw StoreFailure("LOCAL_REQUIRED_HEADER_MISSING")
-            }
-        }
-        val conn = url.openConnection() as HttpsURLConnection
-        conn.connectTimeout = 12000
-        conn.readTimeout = 15000
-        conn.instanceFollowRedirects = false
-        conn.requestMethod = method
-        conn.setRequestProperty("Accept", "application/json")
-        if (token != null) conn.setRequestProperty("Authorization", "Bearer " + token)
-        if (entitlement != null) conn.setRequestProperty("X-Riot-Entitlements-JWT", entitlement)
-        if (version != null) conn.setRequestProperty("X-Riot-ClientVersion", version)
-        if (isStorefront) {
-            // Required by the unofficial storefront schema. Identify the actual
-            // Android companion platform; never claim to be a Windows Riot client.
-            val platformInfo = JSONObject()
-                .put("platformType", "MOBILE")
-                .put("platformOS", "Android")
-                .put("platformOSVersion", android.os.Build.VERSION.RELEASE ?: "Unknown")
-                .put("platformChipset", "Unknown")
-            val encoded = Base64.getEncoder().encodeToString(
-                platformInfo.toString().toByteArray(Charsets.UTF_8)
-            )
-            // Only an encoding/structure check, not proof of server-side support.
-            val roundTrip = JSONObject(String(Base64.getDecoder().decode(encoded), Charsets.UTF_8))
-            if (roundTrip.optString("platformType") != "MOBILE" ||
-                roundTrip.optString("platformOS") != "Android" ||
-                roundTrip.optString("platformOSVersion").isBlank()) {
-                conn.disconnect()
-                throw StoreFailure("LOCAL_PLATFORM_HEADER_INVALID")
-            }
-            conn.setRequestProperty("X-Riot-ClientPlatform", encoded)
-            conn.setRequestProperty("User-Agent", "VAL-DASH/1.3.4 (Android)")
-        }
-        if (method == "POST") {
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/json")
-            conn.setFixedLengthStreamingMode(2) // UTF-8 bytes of the existing empty JSON object.
-        }
-        try {
-            if (method == "POST") conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
-            val status = conn.responseCode
-            if (status !in 200..299) {
-                // Only a short, strictly formatted machine error code is exposed.
-                // Do not collect response body, message, user ID, cookies or token.
-                val errorCode = try {
-                    val stream = conn.errorStream
-                    if (stream == null) null else {
-                        val body = stream.bufferedReader(Charsets.UTF_8).use { reader ->
-                            val body = StringBuilder()
-                            val chars = CharArray(512)
-                            while (body.length < 2048) {
-                                val len = reader.read(chars, 0, minOf(chars.size, 2048 - body.length))
-                                if (len <= 0) break
-                                body.append(chars, 0, len)
-                            }
-                            body.toString()
-                        }
-                        val obj = JSONObject(body)
-                        val raw = obj.optString("errorCode")
-                            .ifBlank { obj.optString("code") }
-                        raw.takeIf { it.matches(Regex("^[A-Z][A-Z0-9_]{2,48}$")) }
-                    }
-                } catch (_: Exception) { null }
-                val category = "HTTP_ERROR" + (errorCode?.let { "/" + it } ?: "")
-                throw StoreFailure(category, status)
-            }
-            val response = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            return JSONObject(response)
-        } finally { conn.disconnect() }
-    }
+    ): JSONObject = jsonApi.getJson(endpoint, method, token, entitlement, version)
 
     private fun loadStore() {
         val token = accessToken
@@ -482,8 +394,8 @@ class ExperimentalStoreActivity : Activity() {
                 if (version.isBlank()) throw StoreFailure("NO_CLIENT_VERSION")
                 // Read-only request to an unofficial VALORANT client endpoint.
                 step = "STOREFRONT"
-                val storefront = getJson("https://pd." + shard + ".a.pvp.net/store/v3/storefront/" + id,
-                    method = "POST", token = token, entitlement = jwt, version = version)
+                // Snapshot the existing values for this user-initiated request only.
+                val storefront = jsonApi.storefront(shard, id, token, jwt, version)
                 val layout = storefront.optJSONObject("SkinsPanelLayout")
                     ?: throw StoreFailure("STORE_FORMAT_CHANGED")
                 val ids = layout.optJSONArray("SingleItemOffers")
