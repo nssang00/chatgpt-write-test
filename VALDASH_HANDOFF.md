@@ -1,0 +1,26 @@
+# VAL DASH Handoff — 2026-12-13 (KST)
+
+## 상태
+- 작업 브랜치: feat/valdash-android-login-probe-20261124
+- PR: https://github.com/nssang00/chatgpt-write-test/pull/46
+- 마지막 앱 소스 커밋: 0f82e2bd101de98e8c835938f4ff82dd566aa0b3 (v1.3.6, versionCode 11)
+- 빌드/단위 테스트 성공: https://github.com/nssang00/chatgpt-write-test/actions/runs/48943217063
+- 개인 상점 실기기 조회: 실패. 2026-12-13 사용자 화면에서 STOREFRONT / HTTP_ERROR / INVALID_HEADERS (400), 서버가 명시한 헤더 확인되지 않음, PUBLIC_CLIENT_VERSION=release-13.11-shipping-8-6022148.
+- 이전 v1.3.3~v1.3.5에서도 동일 오류. OkHttp 전환으로 해결되지 않음.
+
+## 확인된 사실과 한계
+- 오류 단계에 도달했다는 것은 코드상 앞선 계정, Entitlements, 공개 버전 조회와 로컬 형식 검사가 완료되었음을 뜻한다. 서버의 토큰 권한, 플랫폼 및 버전 허용 여부는 입증하지 않는다.
+- 2026-12-13 공개 버전 API(https://valorant-api.com/v1/version)는 사용자 화면과 동일한 값을 반환했다. 실제 KR 서버 요구 버전과의 일치는 미확인.
+- v1.3.6 SafeHeaderDiagnostic은 제한된 JSON 키와 허용 목록만 검사한다. NOT_PROVIDED는 파서가 이름을 확인하지 못했다는 뜻이지, 서버 원문에 상세 정보가 전혀 없다는 증거가 아니다.
+- 첨부 GO VAL 구버전 DEX 9개의 문자열 검사에서 classes6/7/9에 플랫폼 및 버전 헤더 명칭, classes2/3/4에 getStorefront, classes5에 riotClientVersionAtAuth 문자열 확인. 이것은 실제 네트워크 전송 또는 서버 승인 증거가 아니다.
+- GO VAL 공식 업데이트 페이지(https://www.yeestudio.co.kr/updates/)는 2026-12-12 v5.9.74 프로덕션을 표시. 기존 DEX는 구버전이며 최신 실제 요청 동작은 미검증.
+- 개발사 공식 홈페이지(https://yeestudio.co.kr/ProjectAWeb/)는 Riot 제품 등록 심사 중이라고 명시.
+- Riot 공식 문서(https://developer.riotgames.com/docs/valorant)는 온라인 상점 추적을 미승인 사례로 명시하고 공식 RSO에 Production API Key를 요구한다. 승인된 상점 조회 API/헤더 규격 미확인.
+
+## 다음 검증 및 중단 조건
+1. 같은 계정 및 같은 지역에서 최신 GO VAL과 공식 게임 클라이언트의 개인 상점이 정상인지 사용자가 확인. 비밀번호, 쿠키, 토큰, 인증 URL을 전달하지 않는다.
+2. 두 앱의 정상/실패 여부, GO VAL 앱 버전, 테스트 시각만 기록. GO VAL 성공만으로 VAL DASH의 특정 헤더 문제를 확정하지 않는다.
+3. 공식적으로 허용된 접근 방식이나 서버 측의 구체적 오류 근거가 확보되기 전에는 동일한 요청을 반복하는 진단 APK나 다른 클라이언트의 식별값을 복제하는 변경을 만들지 않는다.
+4. 공개 스킨 도감과 로컬 관심 목록 등 독립 기능은 유지한다. 개인 상점 성공을 표시하지 않는다.
+
+이 문서는 이전 세션의 실기기 결과와 현재 검토 내용을 재개하기 위한 기록이다. 이번 커밋에는 앱 코드 변경이나 새 APK가 없다.
