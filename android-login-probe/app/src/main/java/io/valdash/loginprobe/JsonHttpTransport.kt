@@ -9,7 +9,11 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class StoreFailure(val category: String, val status: Int = 0,
-    val namedHeaders: List<String> = emptyList()) : Exception(category)
+    val namedHeaders: List<String> = emptyList()) : Exception(category) {
+    // Do not reuse a session after an explicit authorization or header rejection.
+    fun endsSession(): Boolean = status == 401 || status == 403 ||
+        (status == 400 && category == "HTTP_ERROR/INVALID_HEADERS")
+}
 
 internal class TransportResponse(val status: Int, val body: String)
 
