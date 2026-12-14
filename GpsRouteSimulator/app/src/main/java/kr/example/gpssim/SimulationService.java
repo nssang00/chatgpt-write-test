@@ -12,12 +12,15 @@ import java.util.*;
 public class SimulationService extends Service {
     static final String START="start", PAUSE="pause", RESUME="resume", STOP="stop";
     static Engine pending,current;
-    static boolean pendingFused=false;
+    static boolean pendingFused=false,pendingPlatform=true,pendingDiagnostics=false;
     static int pendingInterval=250;
     static Double pendingAltitude=null;
     static String status="정지", injection="주입 대기";
     static boolean running=false,paused=false,starting=false,cleaning=false;
-    private boolean fusedMode,closed,ending,inFlight;
+    private boolean fusedMode,platformMode,diagnosticMode,closed,ending,inFlight;
+    private LiveDiagnostics monitor;
+    private Task<Void> locationTask;
+    private String modeName(){return fusedMode?(platformMode?"GPS / Network + Fused":"Fused"):"GPS / Network";}
     private FusedLocationProviderClient fused;
     private Task<Void> enableTask;
     private LocationManager manager;
@@ -48,13 +51,16 @@ public class SimulationService extends Service {
             if(running||starting||cleaning){pending=null;return START_NOT_STICKY;}
             current=pending;pending=null;
             if(current==null){stopSelf();return START_NOT_STICKY;}
-            fusedMode=pendingFused;interval=pendingInterval;altitude=pendingAltitude;
+            fusedMode=pendingFused;platformMode=pendingPlatform;diagnosticMode=pendingDiagnostics;interval=pendingInterval;altitude=pendingAltitude;
             starting=true;sent=0;injection="주입 대기";status="시작 준비";
             try{
                 createChannel();
-                if(Build.VERSION.SDK_INT>=34)startForeground(7,notice(),ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);else startForeground(7,notice());
+                if(diagnosticMode&&checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)!=android.content.pm.PackageManager.PERMISSION_GRANTED)throw new SecurityException("실시간 진단에 정확한 위치 권한 필요");
+                if(Build.VERSION.SDK_INT>=34)startForeground(7,notice(),ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE|(diagnosticMode?ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION:0));
+                else if(diagnosticMode)startForeground(7,notice(),ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);else startForeground(7,notice(),0);
                 lock=((PowerManager)getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"gpssim:route");lock.acquire();
                 manager=(LocationManager)getSystemService(LOCATION_SERVICE);
+                if(platformMode){add(LocationManager.GPS_PROVIDER);add(LocationManager.NETWORK_PROVIDER);}
                 if(fusedMode){
                     int code=GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(this);
                     if(code!=ConnectionResult.SUCCESS)throw new IllegalStateException("Google Play 서비스 상태 "+code);
@@ -66,7 +72,7 @@ public class SimulationService extends Service {
                         if(closed||ending)return;
                         if(task.isSuccessful())begin();else fail("Fused 모의 모드 시작 실패: "+task.getException());
                     });
-                }else{add(LocationManager.GPS_PROVIDER);add(LocationManager.NETWORK_PROVIDER);begin();}
+                }else{begin();}
             }catch(Exception e){fail(e.toString());}
         }else if(PAUSE.equals(action)&&running){
             paused=true;status="일시정지";if(current.auto)current.speed=0;
@@ -79,7 +85,8 @@ public class SimulationService extends Service {
         return START_NOT_STICKY;
     }
     private void begin(){
-        starting=false;running=true;paused=false;status="주행 중 ("+(fusedMode?"Fused":"GPS / Network")+")";
+        starting=false;running=true;paused=false;status="주행 중 ("+modeName()+")";
+        if(diagnosticMode){LiveDiagnostics.reset(modeName()+" interval_ms="+interval);try{monitor=new LiveDiagnostics(this);monitor.start(interval);}catch(Exception e){LiveDiagnostics.event("diagnostic","start error "+e.getClass().getSimpleName());}}
         last=SystemClock.elapsedRealtimeNanos();updateNotice();
         try{publish(current.speed,()->handler.postDelayed(tick,interval));}catch(Exception e){fail(e.toString());}
     }
@@ -98,22 +105,24 @@ public class SimulationService extends Service {
         return l;
     }
     private void publish(double speed,Runnable next){
+        for(String p:providers)manager.setTestProviderLocation(p,sample(p,speed));
         if(fusedMode){
             inFlight=true;handler.postDelayed(timeout,15000);
-            fused.setMockLocation(sample("fused",speed)).addOnCompleteListener(t->{
+            locationTask=fused.setMockLocation(sample("fused",speed));locationTask.addOnCompleteListener(t->{
                 handler.removeCallbacks(timeout);inFlight=false;
                 if(closed||ending)return;
                 if(!t.isSuccessful()){fail("Fused 위치 주입 실패: "+t.getException());return;}
-                injection="Fused API 성공 "+(++sent)+"회 (수신 확인은 별도 진단)";
+                injection=modeName()+" 주입 성공 "+(++sent)+"회 (수신 확인은 별도 진단)";
+                if(diagnosticMode)LiveDiagnostics.event("inject",modeName()+" success="+sent);
                 next.run();
             });
         }else{
-            for(String p:providers)manager.setTestProviderLocation(p,sample(p,speed));
             injection="GPS / Network 주입 성공 "+(++sent)+"회 (수신 확인은 별도 진단)";
+            if(diagnosticMode)LiveDiagnostics.event("inject",modeName()+" success="+sent);
             next.run();
         }
     }
-    private void fail(String message){injection="오류: "+message;finish("실행 실패 · "+message);}
+    private void fail(String message){if(diagnosticMode)LiveDiagnostics.event("error",message);injection="오류: "+message;finish("실행 실패 · "+message);}
     private void finish(String message){if(ending)return;ending=true;status=message;handler.removeCallbacksAndMessages(null);stopSelf();}
     private void createChannel(){getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel("sim","모의 위치 테스트",NotificationManager.IMPORTANCE_LOW));}
     private PendingIntent command(String action,int code){return PendingIntent.getService(this,code,new Intent(this,SimulationService.class).setAction(action),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);}
@@ -124,10 +133,10 @@ public class SimulationService extends Service {
         catch(Exception e){cleaning=false;status+=" · Fused 종료 실패: "+e;}
     }
     @Override public void onDestroy(){
-        closed=true;handler.removeCallbacksAndMessages(null);
+        closed=true;handler.removeCallbacksAndMessages(null);if(monitor!=null)monitor.stop();
         boolean failed=false;for(String p:providers){try{manager.removeTestProvider(p);}catch(Exception e){failed=true;}}
         providers.clear();if(failed)status+=" · 공급자 제거 실패";
-        if(fused!=null&&enableTask!=null){cleaning=true;if(enableTask.isComplete())disableFused();else enableTask.addOnCompleteListener(t->disableFused());}
+        if(fused!=null&&enableTask!=null){cleaning=true;if(!enableTask.isComplete())enableTask.addOnCompleteListener(t->disableFused());else if(locationTask!=null&&!locationTask.isComplete())locationTask.addOnCompleteListener(t->disableFused());else disableFused();}
         if(lock!=null&&lock.isHeld())lock.release();running=false;starting=false;paused=false;pending=null;
         stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();
     }
