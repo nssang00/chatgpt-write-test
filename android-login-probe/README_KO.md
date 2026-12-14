@@ -126,3 +126,12 @@ APK에서 확인된 순서: WebView -> auth.riotgames.com/authorize -> playvalor
 - OAuth 완료 시 작업 상태를 넘겨주고 조회 중 중복 실행을 차단합니다. 만료 세션을 정리하고 shouldOverrideUrlLoading에서 서브프레임의 인증 리디렉션을 처리하지 않습니다.
 - 세션 종료 조건에 대한 단위 테스트 추가. 실제 Riot 서버 및 Android UI 테스트는 포함하지 않습니다.
 - 플랫폼, User-Agent, 인증 요청, 상점 API 헤더 및 본문은 v1.3.6과 동일합니다. 개인 상점의 서버 거부 원인을 해결한 버전이 아닙니다.
+
+## v1.3.8 — 계정별 인증 세션 모델
+
+- v1.3.7 실기기에서도 동일한 INVALID_HEADERS (400) 재현. 앱의 인증 세션 종료 동작은 화면으로 확인됨.
+- GO VAL 기존 DEX에서 ValorantAccount 모델의 riotClientVersionAtAuth 필드 존재를 확인했으나 실제 요청에서의 사용 여부는 입증하지 못함.
+- VAL DASH에서 계정, 인증 토큰, Entitlements, 만료 시각과 최초/최근 관측 공개 버전 정보를 하나의 불변 AccountSession으로 관리. 관측 시점은 기존 조회 흐름의 최초 버전 응답이며 GO VAL의 인증 시점 필드와 정확히 같다고 주장하지 않음.
+- 작업 중 로컬 스냅샷을 갱신하고 현재 세션이 일치할 때만 UI 상태에 반영. 종료된 세션의 결과가 다시 복원되지 않도록 보호.
+- 실제 요청 헤더, 플랫폼 식별, OAuth, 공개 버전 조회 시점 및 서버 접근 방식은 변경하지 않음. 계정 정보는 디스크에 저장하지 않음.
+- 합성 값으로 스냅샷 분리, 공개 버전 관측, 만료 경계 및 toString 비노출 단위 테스트 추가. Storefront 서버 승인 및 실제 상점 조회는 여전히 미검증이며 이 변경이 INVALID_HEADERS를 해결한다고 기대할 근거는 없음.

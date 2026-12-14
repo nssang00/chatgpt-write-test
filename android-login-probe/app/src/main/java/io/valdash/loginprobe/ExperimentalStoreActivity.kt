@@ -57,11 +57,8 @@ class ExperimentalStoreActivity : Activity() {
     private lateinit var regionSpinner: Spinner
     private var nonce: String = ""
     private var authConsumed = false
-    private var accessToken: String? = null
-    private var entitlements: String? = null
-    private var puuid: String? = null
-    private var riotId: String = ""
-    private var expiresAt: Long = 0L
+    // Owned by the UI thread. The worker updates an immutable local snapshot.
+    private var accountSession: AccountSession? = null
     private var working = false
     private var lastSafeDiagnostic = "NOT_ATTEMPTED"
 
@@ -144,7 +141,7 @@ class ExperimentalStoreActivity : Activity() {
             val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                 as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText(
-                "VAL DASH 진단", "VAL_DASH_v1.3.7: " + lastSafeDiagnostic
+                "VAL DASH 진단", "VAL_DASH_v1.3.8: " + lastSafeDiagnostic
             ))
             android.widget.Toast.makeText(
                 this, "오류 코드만 복사했습니다.", android.widget.Toast.LENGTH_SHORT
@@ -296,10 +293,9 @@ class ExperimentalStoreActivity : Activity() {
             return true
         }
         authConsumed = true
-        accessToken = token
         lastSafeDiagnostic = "TOKEN_RECEIVED"
         val seconds = fields["expires_in"]?.toLongOrNull()?.coerceIn(60, 86400) ?: 1800L
-        expiresAt = System.currentTimeMillis() + seconds * 1000L
+        accountSession = AccountSession(token, System.currentTimeMillis() + seconds * 1000L)
         dismissWebView()
         stateText.text = "Riot 인증 결과 수신 · 계정/Entitlements 확인 중"
         working = false // Transfer ownership from the WebView to the single store request.
@@ -354,15 +350,16 @@ class ExperimentalStoreActivity : Activity() {
     ): JSONObject = jsonApi.getJson(endpoint, method, token, entitlement, version)
 
     private fun loadStore() {
-        val token = accessToken
         if (working) return
-        if (token.isNullOrEmpty() || System.currentTimeMillis() >= expiresAt) {
+        val initialSession = accountSession
+        if (initialSession == null || initialSession.accessToken.isEmpty() || initialSession.isExpired(System.currentTimeMillis())) {
             clearMemory()
             lastSafeDiagnostic = "SESSION_EXPIRED_OR_MISSING"
             stateText.text = "인증 세션 없음 또는 만료. 다시 연결해 주세요."
             reload.isEnabled = false
             return
         }
+        val token = initialSession.accessToken
         working = true
         reload.isEnabled = false
         val shard = currentShard()
@@ -370,17 +367,18 @@ class ExperimentalStoreActivity : Activity() {
         executor.execute {
             var step = "ACCOUNT"
             var safePublicVersion = "UNAVAILABLE"
+            var snapshot = initialSession
             try {
-                var id = puuid
-                var jwt = entitlements
+                var id = snapshot.puuid
+                var jwt = snapshot.entitlements
                 if (id == null) {
                     val user = getJson("https://auth.riotgames.com/userinfo", token = token)
                     id = user.getString("sub")
                     if (!Regex("^[0-9a-fA-F-]{36}$").matches(id)) throw StoreFailure("INVALID_ACCOUNT_ID")
                     val account = user.optJSONObject("acct")
-                    riotId = (account?.optString("game_name") ?: "Riot account") +
+                    val name = (account?.optString("game_name") ?: "Riot account") +
                         (account?.optString("tag_line")?.takeIf { it.isNotBlank() }?.let { "#" + it } ?: "")
-                    puuid = id
+                    snapshot = snapshot.withAccount(id, name)
                 }
                 if (jwt == null) {
                     step = "ENTITLEMENT"
@@ -389,13 +387,14 @@ class ExperimentalStoreActivity : Activity() {
                         method = "POST", token = token
                     ).getString("entitlements_token")
                     if (jwt.isBlank()) throw StoreFailure("NO_ENTITLEMENT")
-                    entitlements = jwt
+                    snapshot = snapshot.withEntitlements(jwt)
                 }
                 step = "CLIENT_VERSION"
                 val version = getJson("https://valorant-api.com/v1/version")
                     .getJSONObject("data").getString("riotClientVersion")
                 if (version.isBlank()) throw StoreFailure("NO_CLIENT_VERSION")
                 safePublicVersion = SafeHeaderDiagnostic.publicVersion(version)
+                snapshot = snapshot.withPublicVersion(safePublicVersion)
                 // Read-only request to an unofficial VALORANT client endpoint.
                 step = "STOREFRONT"
                 // Snapshot the existing values for this user-initiated request only.
@@ -435,22 +434,23 @@ class ExperimentalStoreActivity : Activity() {
                 val remaining = layout.optInt("SingleItemOffersRemainingDurationInSeconds", -1)
                     .takeIf { it >= 0 }
                 runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (isFinishing || isDestroyed || accountSession !== initialSession) return@runOnUiThread
+                    accountSession = snapshot
                     working = false
                     reload.isEnabled = true
                     lastSafeDiagnostic = "STOREFRONT/SUCCESS"
-                    stateText.text = "실제 상점 응답 수신 · " + riotId +
+                    stateText.text = "실제 상점 응답 수신 · " + snapshot.riotId +
                         " · " + offers.size + "개" +
                         (remaining?.let { " · 약 " + (it / 3600) + "시간 후 갱신" } ?: "")
                     renderStore(Store(offers, remaining))
                 }
             } catch (failure: StoreFailure) {
                 runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (isFinishing || isDestroyed || accountSession !== initialSession) return@runOnUiThread
                     working = false
                     val sessionEnded = failure.endsSession()
-                    if (sessionEnded) clearMemory()
-                    reload.isEnabled = !sessionEnded && accessToken != null
+                    if (sessionEnded) clearMemory() else accountSession = snapshot
+                    reload.isEnabled = !sessionEnded && accountSession != null
                     lastSafeDiagnostic = step + "/" + failure.category +
                         (if (failure.status != 0) "/" + failure.status else "") +
                         (if (step == "STOREFRONT" && failure.category == "HTTP_ERROR/INVALID_HEADERS")
@@ -469,9 +469,10 @@ class ExperimentalStoreActivity : Activity() {
                 }
             } catch (_: Exception) {
                 runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (isFinishing || isDestroyed || accountSession !== initialSession) return@runOnUiThread
+                    accountSession = snapshot
                     working = false
-                    reload.isEnabled = accessToken != null
+                    reload.isEnabled = accountSession != null
                     lastSafeDiagnostic = step + "/NETWORK_OR_SCHEMA_ERROR"
                     stateText.text = "연동 실패: " + step + " / NETWORK_OR_SCHEMA_ERROR"
                     results.removeAllViews()
@@ -533,12 +534,8 @@ class ExperimentalStoreActivity : Activity() {
     }
 
     private fun clearMemory() {
-        accessToken = null
-        entitlements = null
-        puuid = null
-        riotId = ""
+        accountSession = null
         nonce = ""
-        expiresAt = 0L
         authConsumed = false
         working = false
         lastSafeDiagnostic = "NOT_ATTEMPTED"
