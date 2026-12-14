@@ -21,32 +21,25 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
           log-accepted-android-sdk-licenses: false
-      - name: Build debug APK with Android SDK
+      - name: Build debug APK
         shell: bash
         run: |
-          set -euo pipefail
-          BT="$ANDROID_HOME/build-tools/35.0.0"
-          ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
-          mkdir -p build/sdk-ci/classes build/sdk-ci/dex app/build/outputs/apk/debug
-          # The Gradle namespace normally supplies this package name.
-          sed 's/<manifest /<manifest package="kr.example.gpssim" /' app/src/main/AndroidManifest.xml > build/sdk-ci/AndroidManifest.xml
-          "$BT/aapt2" link -I "$ANDROID_JAR" --manifest build/sdk-ci/AndroidManifest.xml --min-sdk-version 29 --target-sdk-version 35 --version-code 1 --version-name 0.1.0 --debug-mode -o build/sdk-ci/base.apk
-          find app/src/main/java -name '*.java' > build/sdk-ci/sources.txt
-          javac -encoding UTF-8 -source 8 -target 8 -classpath "$ANDROID_JAR" -d build/sdk-ci/classes @build/sdk-ci/sources.txt
-          jar cf build/sdk-ci/classes.jar -C build/sdk-ci/classes .
-          "$BT/d8" --lib "$ANDROID_JAR" --min-api 29 --output build/sdk-ci/dex build/sdk-ci/classes.jar
-          zip -j build/sdk-ci/base.apk build/sdk-ci/dex/classes*.dex
-          "$BT/zipalign" -f 4 build/sdk-ci/base.apk build/sdk-ci/aligned.apk
-          keytool -genkeypair -keystore build/sdk-ci/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          "$BT/apksigner" sign --ks build/sdk-ci/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out app/build/outputs/apk/debug/app-debug.apk build/sdk-ci/aligned.apk
+          for attempt in 1 2 3; do
+            if gradle --no-daemon :app:assembleDebug; then exit 0; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 10
+          done
       - name: Verify APK signature
         run: '"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk'
       - uses: actions/upload-artifact@v4
         with:
-          name: GPS-Route-Simulator-v0.1-debug
+          name: GPS-Route-Simulator-v0.2-debug
           path: GpsRouteSimulator/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
