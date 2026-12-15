@@ -15,6 +15,16 @@ class SafeHeaderDiagnosticTest {
         assertTrue(SafeHeaderDiagnostic.namedHeaders("""{"invalidHeaders":{"Authorization":"secret"}}""").isEmpty())
     }
 
+    @Test fun currentParserCannotDistinguishMissingFromUnsupportedOrTruncatedDetails() {
+        val generic = """{"errorCode":"INVALID_HEADERS"}"""
+        val unsupportedShape = """{"errorCode":"INVALID_HEADERS","details":[{"header":"X-Riot-ClientPlatform"}]}"""
+        val truncated = ("""{"errorCode":"INVALID_HEADERS","padding":"""" + "x".repeat(2200) +
+            """","details":{"header":"X-Riot-ClientPlatform"}}""").take(2048)
+        assertTrue(SafeHeaderDiagnostic.namedHeaders(generic).isEmpty())
+        assertTrue(SafeHeaderDiagnostic.namedHeaders(unsupportedShape).isEmpty())
+        assertTrue(SafeHeaderDiagnostic.namedHeaders(truncated).isEmpty())
+    }
+
     @Test fun publicVersionIsBounded() {
         assertEquals("release-13.11-shipping-8-6022148", SafeHeaderDiagnostic.publicVersion("release-13.11-shipping-8-6022148"))
         assertEquals("UNAVAILABLE", SafeHeaderDiagnostic.publicVersion("a b"))

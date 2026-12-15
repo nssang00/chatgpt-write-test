@@ -143,3 +143,10 @@ APK에서 확인된 순서: WebView -> auth.riotgames.com/authorize -> playvalor
 - INVALID_HEADERS 진단에 SELECTED_SHARD, USERINFO_REGION, GEO_VERIFICATION=NOT_PERFORMED를 추가합니다. 다른 응답 원문이나 토큰을 복사하지 않습니다.
 - 두 PCAP 원본에서 GO VAL 캡처에만 riot-geo.pas.si.riotgames.com 문자열이 나타남을 재확인했습니다. 양쪽에서 pd.kr.a.pvp.net 문자열을 확인했습니다. 암호화된 요청 내용 및 인과관계는 미확인입니다.
 - 승인되지 않은 Geo 인증 요청은 추가하지 않으며 기존 서버 요청 형식, OAuth, 플랫폼 및 토큰 발급 과정은 변경하지 않습니다. 서버 거부 원인의 해결판은 아닙니다.
+
+## 2026-12-15 — v1.3.9 요청 생성 및 진단 한계 검증 (새 버전 아님)
+
+- v1.3.9 실기기에서 STOREFRONT / HTTP_ERROR / INVALID_HEADERS (400), SELECTED_SHARD=kr, USERINFO_REGION=NOT_PROVIDED, GEO_VERIFICATION=NOT_PERFORMED 재현.
+- 기존 요청 헤더 생성 블록을 동작 변경 없이 별도 함수로 분리하여 실제 앱 생성 경로를 합성 데이터로 검증합니다. 로컬 MockWebServer에 헤더가 전달되는지, POST 본문, 공개 호스트 인증 차단 및 잘못된 값 차단을 테스트합니다. Riot 서버 또는 실제 계정에 접속하지 않습니다.
+- 기존 진단 파서가 일반 오류와 미지원 JSON 구조 또는 잘린 JSON을 구분하지 못하는 사례를 합성 테스트로 기록합니다. 실제 서버 응답에 해당 정보가 있는지는 알 수 없습니다.
+- 플랫폼, 인증, URL, 버전, 요청 본문, 재시도 및 앱 버전은 그대로 유지합니다. 서버 허용 조건 또는 상점 조회 성공을 입증하는 수정이 아닙니다. 동일 버전 APK 재설치 테스트를 요구하지 않습니다.

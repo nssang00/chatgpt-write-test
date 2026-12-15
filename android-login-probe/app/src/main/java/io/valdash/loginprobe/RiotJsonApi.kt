@@ -27,7 +27,22 @@ internal class RiotJsonApi(private val androidRelease: () -> String) {
     ): JSONObject {
         val url = endpoint.toHttpUrlOrNull() ?: throw StoreFailure("INVALID_URL")
         if (!url.isHttps) throw StoreFailure("HTTPS_REQUIRED")
-        val host = url.host
+        val headers = requestHeaders(url.host, token, entitlement, version)
+        val response = transport.exchange(endpoint, method, headers)
+        if (response.status !in 200..299) {
+            val code = try {
+                val obj = JSONObject(response.body)
+                obj.optString("errorCode").ifBlank { obj.optString("code") }
+                    .takeIf { it.matches(Regex("^[A-Z][A-Z0-9_]{2,48}$")) }
+            } catch (_: Exception) { null }
+            val names = if (code == "INVALID_HEADERS") SafeHeaderDiagnostic.namedHeaders(response.body) else emptyList()
+            throw StoreFailure("HTTP_ERROR" + (code?.let { "/" + it } ?: ""), response.status, names)
+        }
+        return JSONObject(response.body)
+    }
+
+    /** Pure request header construction, tested with synthetic credentials only. */
+    internal fun requestHeaders(host: String, token: String?, entitlement: String?, version: String?): Map<String, String> {
         if (host !in allowedHosts) throw StoreFailure("UNEXPECTED_HOST")
         if (host == "valorant-api.com" && (token != null || entitlement != null || version != null))
             throw StoreFailure("PUBLIC_HOST_AUTH_FORBIDDEN")
@@ -55,17 +70,7 @@ internal class RiotJsonApi(private val androidRelease: () -> String) {
             headers["X-Riot-ClientPlatform"] = encoded
             headers["User-Agent"] = "VAL-DASH/1.3.5 (Android)"
         }
-        val response = transport.exchange(endpoint, method, headers)
-        if (response.status !in 200..299) {
-            val code = try {
-                val obj = JSONObject(response.body)
-                obj.optString("errorCode").ifBlank { obj.optString("code") }
-                    .takeIf { it.matches(Regex("^[A-Z][A-Z0-9_]{2,48}$")) }
-            } catch (_: Exception) { null }
-            val names = if (code == "INVALID_HEADERS") SafeHeaderDiagnostic.namedHeaders(response.body) else emptyList()
-            throw StoreFailure("HTTP_ERROR" + (code?.let { "/" + it } ?: ""), response.status, names)
-        }
-        return JSONObject(response.body)
+        return headers
     }
 
     fun storefront(shard: String, account: String, token: String, entitlement: String, version: String): JSONObject {
