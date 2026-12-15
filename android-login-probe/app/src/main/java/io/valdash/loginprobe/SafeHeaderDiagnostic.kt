@@ -27,6 +27,26 @@ internal object SafeHeaderDiagnostic {
         return allowed.filter { it in names }
     }
 
+    internal class Observation(val shape: String, val names: List<String>, val messagePresent: Boolean)
+
+    fun inspect(body: String, truncated: Boolean): Observation {
+        if (truncated) return Observation("TRUNCATED", emptyList(), false)
+        if (body.isBlank()) return Observation("EMPTY", emptyList(), false)
+        val obj = try { JSONObject(body) } catch (_: Exception) {
+            return Observation("UNPARSEABLE_OBJECT", emptyList(), false)
+        }
+        val names = namedHeaders(body)
+        val explicitFields = keys.any { obj.has(it) } ||
+            (obj.optJSONObject("details")?.let { details -> keys.any { details.has(it) } } ?: false)
+        val shape = when {
+            names.isNotEmpty() -> "CANONICAL_NAMES_FOUND"
+            explicitFields -> "FIELDS_WITHOUT_CANONICAL_NAMES"
+            obj.has("details") -> "DETAILS_WITHOUT_RECOGNIZED_NAMES"
+            else -> "NO_RECOGNIZED_HEADER_FIELDS"
+        }
+        return Observation(shape, names, obj.has("message") || obj.has("error_description"))
+    }
+
     fun publicVersion(value: String): String =
         if (value.length in 1..100 && value.matches(Regex("[A-Za-z0-9._-]+"))) value else "UNAVAILABLE"
 }

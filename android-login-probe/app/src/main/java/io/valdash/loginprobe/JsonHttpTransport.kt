@@ -9,13 +9,15 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class StoreFailure(val category: String, val status: Int = 0,
-    val namedHeaders: List<String> = emptyList()) : Exception(category) {
+    val namedHeaders: List<String> = emptyList(),
+    val errorShape: String = "NOT_INSPECTED",
+    val messagePresent: Boolean = false) : Exception(category) {
     // Do not reuse a session after an explicit authorization or header rejection.
     fun endsSession(): Boolean = status == 401 || status == 403 ||
         (status == 400 && category == "HTTP_ERROR/INVALID_HEADERS")
 }
 
-internal class TransportResponse(val status: Int, val body: String)
+internal class TransportResponse(val status: Int, val body: String, val truncated: Boolean = false)
 
 /** Request-specific headers only; no shared credentials, cookie jar or logging. */
 internal class JsonHttpTransport(private val allowEndpoint: (okhttp3.HttpUrl) -> Boolean) {
@@ -61,6 +63,7 @@ internal class JsonHttpTransport(private val allowEndpoint: (okhttp3.HttpUrl) ->
         }
         return client.newCall(builder.build()).execute().use { response ->
             val body = response.body
+            var truncated = false
             val content = if (response.isSuccessful) {
                 body?.string().orEmpty()
             } else {
@@ -68,15 +71,16 @@ internal class JsonHttpTransport(private val allowEndpoint: (okhttp3.HttpUrl) ->
                 body?.charStream()?.use { reader ->
                     val result = StringBuilder()
                     val buf = CharArray(512)
-                    while (result.length < 2048) {
-                        val count = reader.read(buf, 0, minOf(buf.size, 2048 - result.length))
+                    while (result.length < 16385) {
+                        val count = reader.read(buf, 0, minOf(buf.size, 16385 - result.length))
                         if (count <= 0) break
                         result.append(buf, 0, count)
                     }
-                    result.toString()
+                    truncated = result.length > 16384
+                    result.take(16384).toString()
                 }.orEmpty()
             }
-            TransportResponse(response.code, content)
+            TransportResponse(response.code, content, truncated)
         }
     }
 }

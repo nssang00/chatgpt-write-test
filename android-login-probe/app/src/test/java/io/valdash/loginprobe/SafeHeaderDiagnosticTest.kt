@@ -25,6 +25,20 @@ class SafeHeaderDiagnosticTest {
         assertTrue(SafeHeaderDiagnostic.namedHeaders(truncated).isEmpty())
     }
 
+    @Test fun observationDistinguishesShapesWithoutExposingValues() {
+        assertEquals("TRUNCATED", SafeHeaderDiagnostic.inspect("partial", true).shape)
+        assertEquals("EMPTY", SafeHeaderDiagnostic.inspect("", false).shape)
+        assertEquals("UNPARSEABLE_OBJECT", SafeHeaderDiagnostic.inspect("not json", false).shape)
+        assertEquals("NO_RECOGNIZED_HEADER_FIELDS", SafeHeaderDiagnostic.inspect("""{"errorCode":"INVALID_HEADERS"}""", false).shape)
+        assertEquals("DETAILS_WITHOUT_RECOGNIZED_NAMES", SafeHeaderDiagnostic.inspect("""{"details":[{"header":"X-Riot-ClientPlatform"}]}""", false).shape)
+        assertEquals("FIELDS_WITHOUT_CANONICAL_NAMES", SafeHeaderDiagnostic.inspect("""{"header":"synthetic-private"}""", false).shape)
+        val named = SafeHeaderDiagnostic.inspect("""{"header":"Authorization","message":"synthetic-private"}""", false)
+        assertEquals("CANONICAL_NAMES_FOUND", named.shape)
+        assertEquals(listOf("Authorization"), named.names)
+        assertTrue(named.messagePresent)
+        assertFalse(named.toString().contains("synthetic-private"))
+    }
+
     @Test fun publicVersionIsBounded() {
         assertEquals("release-13.11-shipping-8-6022148", SafeHeaderDiagnostic.publicVersion("release-13.11-shipping-8-6022148"))
         assertEquals("UNAVAILABLE", SafeHeaderDiagnostic.publicVersion("a b"))

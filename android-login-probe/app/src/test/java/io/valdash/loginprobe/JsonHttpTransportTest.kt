@@ -40,6 +40,20 @@ class JsonHttpTransportTest {
         }
     }
 
+    @Test fun marksOnlyActuallyTruncatedErrors() {
+        MockWebServer().use { server ->
+            server.start()
+            val client = transport(server)
+            server.enqueue(MockResponse().setResponseCode(400).setBody("x".repeat(16384)))
+            server.enqueue(MockResponse().setResponseCode(400).setBody("x".repeat(16385)))
+            val exact = client.exchange(server.url("/exact").toString(), "GET", emptyMap())
+            val long = client.exchange(server.url("/long").toString(), "GET", emptyMap())
+            assertFalse(exact.truncated)
+            assertTrue(long.truncated)
+            assertEquals(16384, long.body.length)
+        }
+    }
+
     @Test fun doesNotFollowRedirect() {
         MockWebServer().use { server ->
             server.start()
