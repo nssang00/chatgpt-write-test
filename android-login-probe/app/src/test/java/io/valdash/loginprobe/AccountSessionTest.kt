@@ -27,6 +27,17 @@ class AccountSessionTest {
         assertSame(next, next.withPublicVersion("UNAVAILABLE"))
     }
 
+    @Test fun selectedShardAndObservedRegionStaySeparate() {
+        val s = AccountSession("test", 100L, selectedShard = "kr")
+            .withAccount("synthetic-id", "test", RouteObservation.safeRegion("EU"))
+            .withEntitlements("synthetic")
+            .withPublicVersion("version-a")
+        assertEquals("kr", s.selectedShard)
+        assertEquals("eu", s.reportedRegion)
+        assertNull(RouteObservation.safeRegion(null))
+        assertNull(RouteObservation.safeRegion("private-value"))
+    }
+
     @Test fun sessionExpiryBoundary() {
         val s = AccountSession("test", 100L)
         assertFalse(s.isExpired(99L))

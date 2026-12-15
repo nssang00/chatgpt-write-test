@@ -33,3 +33,7 @@
 - 사용자 제공 GO_VAL_DEX_only.zip의 9개 DEX에서 헤더 문자열 및 ValorantAccount.riotClientVersionAtAuth 필드 재확인. 구버전 DEX의 PC/Windows 식별 문자열 존재는 확인했으나 실제 요청에서의 사용 및 서버 수락 여부는 미확인.
 - v1.3.7 실기기에서도 INVALID_HEADERS (400) 재현. 앱 세션 종료 안내 확인.
 - 계정별 불변 AccountSession 모델과 공개 버전 관측 이력 추가(versionCode 13). 기존 실제 요청, 플랫폼/UA, 토큰 권한 및 인증 방식은 그대로 유지. 새 빌드 및 단위 테스트 상태는 해당 커밋 Actions로 확인. 서버 오류 해결판은 아님.
+
+## v1.3.9 (2026-12-15)
+- v1.3.8 실기기에서도 INVALID_HEADERS (400). GO VAL과 VAL DASH PCAP 원본 및 DEX ZIP에서 Geo 호스트 문자열 존재 여부를 재확인. 두 캡처 모두 KR 게임 서버 문자열 포함. Geo 요청/응답 및 오류와의 인과관계는 미확인.
+- 선택 shard 고정 및 userinfo의 선택적 region 관측값 분리, 지역 관련 안전 진단 및 합성 테스트 추가. versionCode 14. 새 Geo 요청이나 플랫폼/인증 변경 없음. 실제 개인 상점 해결 여부 미검증이며 근본 해결로 간주하지 않음.

@@ -141,7 +141,7 @@ class ExperimentalStoreActivity : Activity() {
             val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                 as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText(
-                "VAL DASH 진단", "VAL_DASH_v1.3.8: " + lastSafeDiagnostic
+                "VAL DASH 진단", "VAL_DASH_v1.3.9: " + lastSafeDiagnostic
             ))
             android.widget.Toast.makeText(
                 this, "오류 코드만 복사했습니다.", android.widget.Toast.LENGTH_SHORT
@@ -206,6 +206,7 @@ class ExperimentalStoreActivity : Activity() {
         clearMemory()
         authConsumed = false
         lastSafeDiagnostic = "AUTH_PAGE_STARTED"
+        regionSpinner.isEnabled = false
         nonce = issueNonce()
         results.removeAllViews()
         working = true
@@ -283,6 +284,7 @@ class ExperimentalStoreActivity : Activity() {
             // Only render a known code, never error_description or redirect URL.
             val errorCode = fields["error"] ?: uri.getQueryParameter("error")
             val category = safeOauthError(errorCode)
+            regionSpinner.isEnabled = true
             lastSafeDiagnostic = "AUTH_CALLBACK/" + category
             stateText.text = if (errorCode != null) {
                 "Riot 인증 오류: " + category + "\n" + oauthErrorHint(category)
@@ -295,7 +297,8 @@ class ExperimentalStoreActivity : Activity() {
         authConsumed = true
         lastSafeDiagnostic = "TOKEN_RECEIVED"
         val seconds = fields["expires_in"]?.toLongOrNull()?.coerceIn(60, 86400) ?: 1800L
-        accountSession = AccountSession(token, System.currentTimeMillis() + seconds * 1000L)
+        accountSession = AccountSession(token, System.currentTimeMillis() + seconds * 1000L,
+            selectedShard = currentShard())
         dismissWebView()
         stateText.text = "Riot 인증 결과 수신 · 계정/Entitlements 확인 중"
         working = false // Transfer ownership from the WebView to the single store request.
@@ -362,7 +365,7 @@ class ExperimentalStoreActivity : Activity() {
         val token = initialSession.accessToken
         working = true
         reload.isEnabled = false
-        val shard = currentShard()
+        val shard = initialSession.selectedShard
         stateText.text = "개인 상점 API 요청 중 (" + shard.uppercase(Locale.ROOT) + ")"
         executor.execute {
             var step = "ACCOUNT"
@@ -378,7 +381,9 @@ class ExperimentalStoreActivity : Activity() {
                     val account = user.optJSONObject("acct")
                     val name = (account?.optString("game_name") ?: "Riot account") +
                         (account?.optString("tag_line")?.takeIf { it.isNotBlank() }?.let { "#" + it } ?: "")
-                    snapshot = snapshot.withAccount(id, name)
+                    // Optional account metadata only. Do not infer game shard from region.
+                    val region = user.opt("region") as? String
+                    snapshot = snapshot.withAccount(id, name, RouteObservation.safeRegion(region))
                 }
                 if (jwt == null) {
                     step = "ENTITLEMENT"
@@ -455,13 +460,16 @@ class ExperimentalStoreActivity : Activity() {
                         (if (failure.status != 0) "/" + failure.status else "") +
                         (if (step == "STOREFRONT" && failure.category == "HTTP_ERROR/INVALID_HEADERS")
                             "\nSERVER_NAMED_HEADERS=" + (failure.namedHeaders.takeIf { it.isNotEmpty() }?.joinToString(",") ?: "NOT_PROVIDED") +
-                            "\nPUBLIC_CLIENT_VERSION=" + safePublicVersion else "")
+                            "\nPUBLIC_CLIENT_VERSION=" + safePublicVersion +
+                            "\nSELECTED_SHARD=" + shard +
+                            "\nUSERINFO_REGION=" + (snapshot.reportedRegion ?: "NOT_PROVIDED") +
+                            "\nGEO_VERIFICATION=NOT_PERFORMED" else "")
                     stateText.text = "연동 실패: " + step + " / " + failure.category +
                         (if (failure.status != 0) " (" + failure.status + ")" else "")
                     results.removeAllViews()
                     results.addView(label(
                         if (step == "STOREFRONT" && failure.category == "HTTP_ERROR/INVALID_HEADERS")
-                            "서버가 요청 헤더를 거부했습니다.\n서버가 명시한 헤더: " + (failure.namedHeaders.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "확인되지 않음") + "\n공개 버전 API 값: " + safePublicVersion + "\n서버 허용 조건은 확인되지 않았습니다. 현재 앱의 인증 세션을 종료했습니다."
+                            "서버가 요청 헤더를 거부했습니다.\n서버가 명시한 헤더: " + (failure.namedHeaders.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "확인되지 않음") + "\n공개 버전 API 값: " + safePublicVersion + "\n선택한 서버: " + shard + "\n계정 응답의 지역: " + (snapshot.reportedRegion ?: "미제공") + "\nGeo 서버 검증: 수행하지 않음\n서버 허용 조건은 확인되지 않았습니다. 현재 앱의 인증 세션을 종료했습니다."
                         else if (sessionEnded) "서버가 인증 또는 접근을 거부했습니다. 현재 앱의 인증 세션을 종료했습니다. 상점 조회 성공이 아닙니다."
                         else "로그인과 상점 API는 별도 권한입니다. 이 오류가 보이면 상점 조회에 성공한 것이 아닙니다.",
                         13f, faded
@@ -535,6 +543,7 @@ class ExperimentalStoreActivity : Activity() {
 
     private fun clearMemory() {
         accountSession = null
+        if (::regionSpinner.isInitialized) regionSpinner.isEnabled = true
         nonce = ""
         authConsumed = false
         working = false

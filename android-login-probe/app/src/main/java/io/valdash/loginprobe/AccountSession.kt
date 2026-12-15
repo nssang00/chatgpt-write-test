@@ -12,21 +12,23 @@ internal class AccountSession(
     val riotId: String = "",
     val entitlements: String? = null,
     val firstObservedPublicVersion: String? = null,
-    val latestObservedPublicVersion: String? = null
+    val latestObservedPublicVersion: String? = null,
+    val selectedShard: String = "kr",
+    val reportedRegion: String? = null
 ) {
     fun isExpired(now: Long): Boolean = now >= expiresAt
 
-    fun withAccount(id: String, name: String): AccountSession =
+    fun withAccount(id: String, name: String, region: String? = null): AccountSession =
         AccountSession(accessToken, expiresAt, id, name, entitlements,
-            firstObservedPublicVersion, latestObservedPublicVersion)
+            firstObservedPublicVersion, latestObservedPublicVersion, selectedShard, region)
 
     fun withEntitlements(value: String): AccountSession =
         AccountSession(accessToken, expiresAt, puuid, riotId, value,
-            firstObservedPublicVersion, latestObservedPublicVersion)
+            firstObservedPublicVersion, latestObservedPublicVersion, selectedShard, reportedRegion)
 
     fun withPublicVersion(value: String): AccountSession {
         if (value == "UNAVAILABLE") return this
         return AccountSession(accessToken, expiresAt, puuid, riotId, entitlements,
-            firstObservedPublicVersion ?: value, value)
+            firstObservedPublicVersion ?: value, value, selectedShard, reportedRegion)
     }
 }
