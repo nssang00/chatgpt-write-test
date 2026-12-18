@@ -11,8 +11,8 @@ android {
         applicationId = "io.valdash.loginprobe"
         minSdk = 26
         targetSdk = 34
-        versionCode = 15
-        versionName = "1.4.0"
+        versionCode = 16
+        versionName = "1.4.1"
     }
 
     compileOptions {

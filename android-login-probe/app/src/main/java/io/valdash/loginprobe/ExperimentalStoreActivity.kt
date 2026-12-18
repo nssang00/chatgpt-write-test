@@ -61,6 +61,9 @@ class ExperimentalStoreActivity : Activity() {
     private var accountSession: AccountSession? = null
     private var working = false
     private var lastSafeDiagnostic = "NOT_ATTEMPTED"
+    private val debug = DebugTrace().apply { reset() }
+    private lateinit var logStatus: TextView
+    private var pendingExport: String? = null
 
     private data class Offer(val id: String, val name: String, val image: String?, val vp: Int?)
     private data class Store(val offers: List<Offer>, val remaining: Int?)
@@ -141,13 +144,16 @@ class ExperimentalStoreActivity : Activity() {
             val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                 as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText(
-                "VAL DASH 진단", "VAL_DASH_v1.4.0: " + lastSafeDiagnostic
+                "VAL DASH 진단", "VAL_DASH_v1.4.1: " + lastSafeDiagnostic
             ))
             android.widget.Toast.makeText(
                 this, "오류 코드만 복사했습니다.", android.widget.Toast.LENGTH_SHORT
             ).show()
         }, LinearLayout.LayoutParams(-1, d(40)).apply { bottomMargin = d(10) })
 
+        root.addView(action("종합 디버그 로그 저장") { saveDebug(manual = true) }, LinearLayout.LayoutParams(-1, d(40)))
+        logStatus = label("조회 완료 또는 실패 시 Download/VALDASH에 자동 저장", 11.5f, faded)
+        root.addView(logStatus)
         val scroll = ScrollView(this)
         results = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -160,6 +166,41 @@ class ExperimentalStoreActivity : Activity() {
             clearMemory()
             finish()
         }, LinearLayout.LayoutParams(-1, d(46)))
+    }
+
+    private fun saveDebug(manual: Boolean = false) {
+        val text = debug.snapshot()
+        val path = DebugLogExport.save(this, text)
+        if (path != null) {
+            logStatus.text = "로그 저장 완료: " + path
+        } else {
+            logStatus.text = "자동 저장 실패 또는 미지원. 로그 저장 버튼으로 위치를 선택하세요."
+            if (manual) {
+                pendingExport = text
+                try {
+                    startActivityForResult(android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                        type = "text/plain"
+                        putExtra(android.content.Intent.EXTRA_TITLE, DebugLogExport.filename())
+                    }, 741)
+                } catch (_: Exception) { pendingExport = null }
+            }
+        }
+    }
+
+    @Deprecated("Legacy result callback for API 26 compatibility")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 741) return
+        val text = pendingExport
+        pendingExport = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || text == null || uri == null) return
+        try {
+            contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                ?: throw java.io.IOException("Cannot open destination")
+            logStatus.text = "선택한 위치에 로그 저장 완료"
+        } catch (_: Exception) { logStatus.text = "로그 저장 실패. 다시 시도해 주세요." }
     }
 
     private fun currentShard(): String = when (regionSpinner.selectedItemPosition) {
@@ -206,6 +247,10 @@ class ExperimentalStoreActivity : Activity() {
         clearMemory()
         authConsumed = false
         lastSafeDiagnostic = "AUTH_PAGE_STARTED"
+        debug.reset()
+        debug.record("AUTH_START selected_shard=" + currentShard() + " android_sdk=" + android.os.Build.VERSION.SDK_INT + " android_release=" + DebugTrace.safeOs(android.os.Build.VERSION.RELEASE ?: ""))
+        debug.record("AUTH_CONFIGURATION existing_web_oauth response_type=token_id_token requested_scope=account_openid nonce_present=true")
+        logStatus.text = "진단 수집 중..."
         regionSpinner.isEnabled = false
         nonce = issueNonce()
         results.removeAllViews()
@@ -233,6 +278,7 @@ class ExperimentalStoreActivity : Activity() {
                 return request.url.scheme != "https"
             }
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                debug.authPage(Uri.parse(url).host)
                 if (interceptRedirect(url)) {
                     view.stopLoading()
                 } else if (!authConsumed) {
@@ -247,12 +293,16 @@ class ExperimentalStoreActivity : Activity() {
                 response: android.webkit.WebResourceResponse
             ) {
                 if (request.isForMainFrame && !authConsumed) {
+                    debug.record("AUTH_WEB_HTTP_ERROR status=" + response.statusCode)
                     stateText.text = "Riot 인증 페이지 HTTP " + response.statusCode
+                    saveDebug()
                 }
             }
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                 handler.cancel()
+                debug.record("AUTH_WEB_SSL_ERROR code=" + error.primaryError)
                 stateText.text = "SSL 인증서 오류 — 연결 중단"
+                saveDebug()
             }
         }
         val area = LinearLayout.LayoutParams(-1, 0, 1f)
@@ -291,12 +341,17 @@ class ExperimentalStoreActivity : Activity() {
             } else {
                 "인증 완료 주소 도착, 유효한 액세스 토큰 없음 (NO_ACCESS_TOKEN)"
             }
+            debug.record("AUTH_CALLBACK failure_category=" + category)
             dismissWebView()
+            saveDebug()
             return true
         }
         authConsumed = true
         lastSafeDiagnostic = "TOKEN_RECEIVED"
         val seconds = fields["expires_in"]?.toLongOrNull()?.coerceIn(60, 86400) ?: 1800L
+        debug.record("AUTH_CALLBACK success access_format=" + DebugTrace.tokenFormat(token) +
+            " id_token_present=" + !fields["id_token"].isNullOrBlank() + " scope_field_present=" + fields.containsKey("scope") +
+            " expires_in_field_present=" + fields.containsKey("expires_in") + " effective_ttl_seconds=" + seconds)
         accountSession = AccountSession(token, System.currentTimeMillis() + seconds * 1000L,
             selectedShard = currentShard())
         dismissWebView()
@@ -343,6 +398,7 @@ class ExperimentalStoreActivity : Activity() {
     }
 
     private val jsonApi = RiotJsonApi(
+        debug = debug,
         androidRelease = { android.os.Build.VERSION.RELEASE ?: "Unknown" }
     )
 
@@ -358,6 +414,8 @@ class ExperimentalStoreActivity : Activity() {
         if (initialSession == null || initialSession.accessToken.isEmpty() || initialSession.isExpired(System.currentTimeMillis())) {
             clearMemory()
             lastSafeDiagnostic = "SESSION_EXPIRED_OR_MISSING"
+            debug.record("SESSION_EXPIRED_OR_MISSING")
+            saveDebug()
             stateText.text = "인증 세션 없음 또는 만료. 다시 연결해 주세요."
             reload.isEnabled = false
             return
@@ -366,6 +424,7 @@ class ExperimentalStoreActivity : Activity() {
         working = true
         reload.isEnabled = false
         val shard = initialSession.selectedShard
+        debug.record("STORE_START shard=" + shard + " account_cached=" + (initialSession.puuid != null) + " entitlement_cached=" + (initialSession.entitlements != null))
         stateText.text = "개인 상점 API 요청 중 (" + shard.uppercase(Locale.ROOT) + ")"
         executor.execute {
             var step = "ACCOUNT"
@@ -384,6 +443,7 @@ class ExperimentalStoreActivity : Activity() {
                     // Optional account metadata only. Do not infer game shard from region.
                     val region = user.opt("region") as? String
                     snapshot = snapshot.withAccount(id, name, RouteObservation.safeRegion(region))
+                    debug.record("ACCOUNT_VALID region_observation=" + (snapshot.reportedRegion ?: "NOT_PROVIDED"))
                 }
                 if (jwt == null) {
                     step = "ENTITLEMENT"
@@ -393,6 +453,7 @@ class ExperimentalStoreActivity : Activity() {
                     ).getString("entitlements_token")
                     if (jwt.isBlank()) throw StoreFailure("NO_ENTITLEMENT")
                     snapshot = snapshot.withEntitlements(jwt)
+                    debug.record("ENTITLEMENT_RECEIVED format=" + DebugTrace.tokenFormat(jwt))
                 }
                 step = "CLIENT_VERSION"
                 val version = getJson("https://valorant-api.com/v1/version")
@@ -400,6 +461,7 @@ class ExperimentalStoreActivity : Activity() {
                 if (version.isBlank()) throw StoreFailure("NO_CLIENT_VERSION")
                 safePublicVersion = SafeHeaderDiagnostic.publicVersion(version)
                 snapshot = snapshot.withPublicVersion(safePublicVersion)
+                debug.record("CLIENT_VERSION_OBSERVED value=" + DebugTrace.safeVersion(version) + " geo_verification=NOT_PERFORMED")
                 // Read-only request to an unofficial VALORANT client endpoint.
                 step = "STOREFRONT"
                 // Snapshot the existing values for this user-initiated request only.
@@ -447,9 +509,13 @@ class ExperimentalStoreActivity : Activity() {
                     stateText.text = "실제 상점 응답 수신 · " + snapshot.riotId +
                         " · " + offers.size + "개" +
                         (remaining?.let { " · 약 " + (it / 3600) + "시간 후 갱신" } ?: "")
+                    debug.record("STORE_SUCCESS offer_count=" + offers.size)
+                    saveDebug()
                     renderStore(Store(offers, remaining))
                 }
             } catch (failure: StoreFailure) {
+                debug.failure(step, failure)
+                debug.record("STORE_FAILURE stage=" + step + " status=" + failure.status + " session_ended=" + failure.endsSession())
                 runOnUiThread {
                     if (isFinishing || isDestroyed || accountSession !== initialSession) return@runOnUiThread
                     working = false
@@ -477,8 +543,11 @@ class ExperimentalStoreActivity : Activity() {
                         else "로그인과 상점 API는 별도 권한입니다. 이 오류가 보이면 상점 조회에 성공한 것이 아닙니다.",
                         13f, faded
                     ))
+                    saveDebug()
                 }
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                debug.failure(step, error)
+                debug.record("STORE_FAILURE stage=" + step + " category=NETWORK_OR_SCHEMA_ERROR")
                 runOnUiThread {
                     if (isFinishing || isDestroyed || accountSession !== initialSession) return@runOnUiThread
                     accountSession = snapshot
@@ -487,6 +556,7 @@ class ExperimentalStoreActivity : Activity() {
                     lastSafeDiagnostic = step + "/NETWORK_OR_SCHEMA_ERROR"
                     stateText.text = "연동 실패: " + step + " / NETWORK_OR_SCHEMA_ERROR"
                     results.removeAllViews()
+                    saveDebug()
                 }
             }
         }

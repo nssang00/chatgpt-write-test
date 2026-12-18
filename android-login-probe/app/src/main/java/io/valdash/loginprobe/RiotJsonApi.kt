@@ -5,14 +5,14 @@ import org.json.JSONObject
 import java.util.Base64
 
 /** Existing experimental API boundaries. No client identity substitution. */
-internal class RiotJsonApi(private val androidRelease: () -> String) {
+internal class RiotJsonApi(private val debug: DebugTrace? = null, private val androidRelease: () -> String) {
     private val storeHosts = setOf(
         "pd.kr.a.pvp.net", "pd.ap.a.pvp.net", "pd.na.a.pvp.net", "pd.eu.a.pvp.net"
     )
     private val allowedHosts = storeHosts + setOf(
         "auth.riotgames.com", "entitlements.auth.riotgames.com", "valorant-api.com"
     )
-    private val transport = JsonHttpTransport { url ->
+    private val transport = JsonHttpTransport(debug) { url ->
         url.isHttps && url.port == 443 && url.host in allowedHosts &&
             url.username.isEmpty() && url.password.isEmpty()
     }
@@ -30,6 +30,7 @@ internal class RiotJsonApi(private val androidRelease: () -> String) {
         val headers = requestHeaders(url.host, token, entitlement, version)
         val response = transport.exchange(endpoint, method, headers)
         if (response.status !in 200..299) {
+            debug?.error(url, response.body, response.truncated)
             val code = try {
                 val obj = JSONObject(response.body)
                 obj.optString("errorCode").ifBlank { obj.optString("code") }
@@ -40,7 +41,7 @@ internal class RiotJsonApi(private val androidRelease: () -> String) {
                 if (code == "INVALID_HEADERS") observation.names else emptyList(),
                 observation.shape, observation.messagePresent)
         }
-        return JSONObject(response.body)
+        return JSONObject(response.body).also { debug?.json(url, it) }
     }
 
     /** Pure request header construction, tested with synthetic credentials only. */

@@ -156,3 +156,11 @@ APK에서 확인된 순서: WebView -> auth.riotgames.com/authorize -> playvalor
 - 오류 응답의 메모리 내 샘플 한도를 16,384자로 늘리고 실제 절단 여부를 기록합니다. 원문은 화면, 파일, 로그 또는 클립보드에 노출하지 않습니다.
 - 응답 상태를 TRUNCATED, EMPTY, UNPARSEABLE_OBJECT, CANONICAL_NAMES_FOUND, FIELDS_WITHOUT_CANONICAL_NAMES, DETAILS_WITHOUT_RECOGNIZED_NAMES, NO_RECOGNIZED_HEADER_FIELDS로 분류합니다. 오류 메시지 필드 존재 여부만 표시하며 값은 표시하지 않습니다. 미관찰은 실제 부재를 증명하지 않습니다.
 - 합성 오류 응답 및 샘플 경계 단위 테스트 추가. 실제 요청 헤더, OAuth, 플랫폼, Geo 호출, 요청 본문 및 서버 접근 권한은 기존과 동일합니다. 근본 해결판이 아닙니다.
+
+## v1.4.1 — 최종 종합 디버그 로그
+
+- v1.4.0 실기기(2026-12-18): NO_RECOGNIZED_HEADER_FIELDS, 오류 메시지 필드 존재, INVALID_HEADERS (400). 파싱 성공 및 응답 절단 없음.
+- 조회 성공/실패, 인증 콜백 오류 및 WebView HTTP/SSL 오류 시 Android 10+ Download/VALDASH/VALDASH_DEBUG_*.txt 자동 저장. 수동 저장 버튼 및 시스템 파일 선택기 대체 제공. 외부 전송 없음.
+- 상대 시각, 인증 단계 및 제한된 메인 프레임 도메인, 선택 shard, 토큰 형식/만료 관측, 실제 네트워크 인터셉터 요청의 허용된 헤더 명칭과 안전한 값, 응답 상태/소요 시간/프로토콜/TLS, 제한된 JSON 구조, 오류 설명의 허용 어휘 및 앱 스택 프레임 수집.
+- 오류 메시지는 원문이 아닌 허용 어휘 기반 손실 표현이며 알려지지 않은 단어는 REDACTED. 토큰/쿠키/계정 ID, 임의 URL, 쿼리/프래그먼트, 응답 원문, 예외 메시지는 저장하지 않음. WebView 요청/응답 본문 및 토큰 클레임은 수집하지 않음.
+- 기존 서버 요청과 인증 방식 변경 없음. 합성 비밀값 비노출, 로그 제한 및 로컬 통신 테스트 추가. 실기기 로그 저장 및 오류 원인 확인은 아직 미검증.

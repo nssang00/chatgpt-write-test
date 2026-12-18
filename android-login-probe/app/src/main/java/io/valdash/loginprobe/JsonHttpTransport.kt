@@ -20,7 +20,7 @@ internal class StoreFailure(val category: String, val status: Int = 0,
 internal class TransportResponse(val status: Int, val body: String, val truncated: Boolean = false)
 
 /** Request-specific headers only; no shared credentials, cookie jar or logging. */
-internal class JsonHttpTransport(private val allowEndpoint: (okhttp3.HttpUrl) -> Boolean) {
+internal class JsonHttpTransport(private val debug: DebugTrace? = null, private val allowEndpoint: (okhttp3.HttpUrl) -> Boolean) {
     private class RequestHeaders(val values: Map<String, String>)
     private class SingleAttempt {
         val started = AtomicBoolean(false)
@@ -46,6 +46,7 @@ internal class JsonHttpTransport(private val allowEndpoint: (okhttp3.HttpUrl) ->
             if (attempt == null || !attempt.started.compareAndSet(false, true)) {
                 throw IOException("Automatic repeat disabled")
             }
+            debug?.request(chain.request())
             chain.proceed(chain.request())
         }
         .build()
@@ -61,6 +62,7 @@ internal class JsonHttpTransport(private val allowEndpoint: (okhttp3.HttpUrl) ->
             "POST" -> builder.post("{}".toRequestBody("application/json".toMediaType()))
             else -> throw StoreFailure("UNSUPPORTED_METHOD")
         }
+        val startedAt = System.nanoTime()
         return client.newCall(builder.build()).execute().use { response ->
             val body = response.body
             var truncated = false
@@ -80,6 +82,8 @@ internal class JsonHttpTransport(private val allowEndpoint: (okhttp3.HttpUrl) ->
                     result.take(16384).toString()
                 }.orEmpty()
             }
+            debug?.response(url, response.code, response.protocol.toString(), response.handshake?.tlsVersion?.name,
+                (System.nanoTime() - startedAt) / 1_000_000L, content.length, truncated)
             TransportResponse(response.code, content, truncated)
         }
     }
