@@ -1,0 +1,57 @@
+name: Beauty SDK v2.2 video segmentation
+on:
+  push:
+    branches: [beauty-sdk-v22-segmentation]
+    paths: ['.github/workflows/beauty-v22-video.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  segmentation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: beauty-video-landmarks
+          run-id: 48491831647
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: input
+      - run: pip install 'numpy<2' mediapipe==0.10.21 opencv-contrib-python==4.11.0.86
+      - name: Real video segmentation
+        run: |
+          mkdir -p output
+          curl -fL --retry 2 https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite -o segment.tflite
+          python - <<'PY'
+          import cv2, numpy as np, mediapipe as mp, json, hashlib, time, pathlib, shutil
+          from mediapipe.tasks import python
+          from mediapipe.tasks.python import vision
+          path=pathlib.Path("input/clip1/frames.json")
+          j=json.loads(path.read_text())
+          opt=vision.ImageSegmenterOptions(base_options=python.BaseOptions(model_asset_path="segment.tflite"),running_mode=vision.RunningMode.VIDEO,output_category_mask=False,output_confidence_masks=True)
+          entries=[];times=[]
+          out=pathlib.Path("output")
+          with vision.ImageSegmenter.create_from_options(opt) as seg:
+              for i,e in enumerate(j["frames"][:24]):
+                  im=cv2.imread(str(path.parent/e["file"]))
+                  assert hashlib.sha256(im.tobytes()).hexdigest()==e["pixel_sha256"]
+                  t=time.perf_counter()
+                  res=seg.segment_for_video(mp.Image(image_format=mp.ImageFormat.SRGB,data=cv2.cvtColor(im,cv2.COLOR_BGR2RGB)),e["timestamp_ms"])
+                  times.append((time.perf_counter()-t)*1000)
+                  p=np.stack([np.asarray(x.numpy_view()).copy() for x in res.confidence_masks],axis=-1)
+                  assert p.shape[-1]==6
+                  name=f"{i:03}"
+                  cv2.imwrite(str(out/(name+".png")),im)
+                  p=cv2.resize(p,(256,144),interpolation=cv2.INTER_AREA)
+                  np.savez_compressed(out/(name+".npz"),probabilities=p.astype(np.float16),pixel_sha256=np.array(e["pixel_sha256"]))
+                  entries.append(dict(file=name+".png",cache=name+".npz",timestamp_ms=e["timestamp_ms"]))
+          report=dict(source=j["source"],frames=entries,fps=j["fps"],median_inference_ms=float(np.median(times)),confidence_cache_resolution=[256,144],source_run=48491831647)
+          print(json.dumps({k:v for k,v in report.items() if k!="frames"}));(out/"report.json").write_text(json.dumps(report))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beauty-v22-video
+          path: output
