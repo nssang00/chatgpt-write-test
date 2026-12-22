@@ -1,0 +1,29 @@
+name: OneWeb WAN benchmark
+on:
+  push:
+    branches: [experiment/oneweb-wan]
+    paths: ['.github/workflows/oneweb-wan.yml', 'experiments/oneweb/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        protocol: [tcp, udp, quic, zenoh-tcp, zenoh-quic]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install aioquic eclipse-zenoh
+      - name: Run WAN experiment
+        run: sudo "$(which python)" experiments/oneweb/bench.py "${{ matrix.protocol }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oneweb-${{ matrix.protocol }}
+          path: oneweb-results/
