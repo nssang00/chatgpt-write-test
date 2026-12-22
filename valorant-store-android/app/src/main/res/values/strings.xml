@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">발로란트 상점</string>
+    <string name="app_name">VAL DASH</string>
 
-    <string name="title_store">발로란트 일일 상점</string>
+    <string name="title_store">VAL DASH · 개인 상점</string>
     <string name="status_idle">라이엇 계정으로 로그인하면 오늘의 상점을 불러옵니다.</string>
     <string name="btn_login">라이엇 로그인</string>
     <string name="btn_loading">불러오는 중...</string>

@@ -128,3 +128,6 @@ valorant-store-android/
 - 스킨 한국어 이름 매칭에 실패하면 `알 수 없는 스킨 (UUID 앞 8자)`로 표시됩니다.
 - 스킨 이미지(`displayIcon`)가 null/빈 값인 스킨(주로 2레벨 이상 변형)은 이미지 대신 플레이스홀더 아이콘이 표시되고, 이름·가격은 그대로 나옵니다.
 - 지갑 잔액 조회만 실패하면 상점 목록은 그대로 보여 주고 오류 메시지를 함께 표시합니다.
+
+## VAL DASH 2.0.0
+Separate experimental branch from the user-tested baseline. New public catalogue, search, weapon filter and local favorites; distinct application ID for parallel installation. Existing login/store code is not modified. No new private endpoints. Build and device behavior must be verified separately.

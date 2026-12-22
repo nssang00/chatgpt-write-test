@@ -41,6 +41,13 @@
             android:textSize="16sp"
             android:textStyle="bold" />
 
+        <Button
+            android:id="@+id/btnCatalog"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="스킨 도감 / 관심 목록"
+            android:textAllCaps="false" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

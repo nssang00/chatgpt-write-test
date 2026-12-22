@@ -55,6 +55,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         bindViews()
         btnLogin.setOnClickListener { openRiotLogin() }
+        findViewById<Button>(R.id.btnCatalog).setOnClickListener { startActivity(Intent(this, CatalogActivity::class.java)) }
     }
 
     private fun bindViews() {
