@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- Android 15(API 35) 이상: targetSdk 35의 강제 edge-to-edge를 끄고 기존 레이아웃 여백을 유지한다. -->
+    <style name="Theme.ValStore" parent="Theme.ValStore.Base">
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
+
+</resources>

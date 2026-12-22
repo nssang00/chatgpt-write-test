@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="valorant_dark">#0F1923</color>
+    <color name="valorant_panel">#1B2733</color>
+    <color name="valorant_red">#FF4655</color>
+    <color name="valorant_offwhite">#ECE8E1</color>
+    <color name="valorant_muted">#8B978F</color>
+    <color name="ic_launcher_background">#0F1923</color>
+</resources>

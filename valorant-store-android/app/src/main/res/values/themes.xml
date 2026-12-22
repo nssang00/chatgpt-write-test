@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="Theme.ValStore.Base" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/valorant_dark</item>
+        <item name="android:colorBackground">@color/valorant_dark</item>
+        <item name="android:statusBarColor">@color/valorant_dark</item>
+        <item name="android:navigationBarColor">@color/valorant_dark</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:textColorPrimary">@color/valorant_offwhite</item>
+        <item name="android:textColorSecondary">@color/valorant_muted</item>
+        <item name="colorPrimary">@color/valorant_red</item>
+        <item name="colorPrimaryDark">@color/valorant_dark</item>
+        <item name="colorAccent">@color/valorant_red</item>
+    </style>
+
+    <style name="Theme.ValStore" parent="Theme.ValStore.Base" />
+
+</resources>
