@@ -60,16 +60,13 @@ class LoginWebViewActivity : AppCompatActivity() {
             finishWithCancel()
         }
 
-        if (savedInstanceState != null) {
-            webView.restoreState(savedInstanceState)
-        } else {
-            webView.loadUrl(RiotStoreApi.LOGIN_URL)
-        }
+        webView.loadUrl(RiotStoreApi.LOGIN_URL)
     }
 
     /** 로그인 완료 주소면 결과를 담아 WebView를 닫는다. */
     private fun handleRedirect(url: String): Boolean {
         if (handled) return true
+        if (!DashboardRules.validCallback(url)) return false
         if (!RiotStoreApi.isRedirectUrl(url)) return false
         handled = true
         val data = Intent().putExtra(EXTRA_REDIRECT_URL, url)
@@ -81,11 +78,6 @@ class LoginWebViewActivity : AppCompatActivity() {
     private fun finishWithCancel() {
         setResult(RESULT_CANCELED)
         finish()
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        webView.saveState(outState)
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
@@ -101,3 +93,4 @@ class LoginWebViewActivity : AppCompatActivity() {
         const val EXTRA_REDIRECT_URL = "extra_redirect_url"
     }
 }
+
