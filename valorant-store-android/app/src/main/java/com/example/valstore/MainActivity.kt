@@ -3,12 +3,15 @@ package com.example.valstore
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.LayoutInflater
 import android.view.View
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import coil.load
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -118,17 +121,31 @@ class MainActivity : AppCompatActivity() {
             tvEmptyOffers.visibility = View.VISIBLE
         } else {
             tvEmptyOffers.visibility = View.GONE
+            val inflater = LayoutInflater.from(this)
             summary.offers.forEachIndexed { index, offer ->
-                val row = TextView(this)
-                row.text = getString(
-                    R.string.offer_row_format,
-                    index + 1,
-                    offer.name,
-                    formatNumber(offer.vp)
-                )
-                row.setTextColor(getColor(R.color.valorant_offwhite))
-                row.textSize = 16f
-                row.setPadding(0, dp(10), 0, dp(10))
+                val row = inflater.inflate(R.layout.item_offer, offersContainer, false)
+                val indexView = row.findViewById<TextView>(R.id.tvOfferIndex)
+                val nameView = row.findViewById<TextView>(R.id.tvOfferName)
+                val priceView = row.findViewById<TextView>(R.id.tvOfferPrice)
+                val iconView = row.findViewById<ImageView>(R.id.ivSkinIcon)
+
+                indexView.text = getString(R.string.offer_index_format, index + 1)
+                nameView.text = offer.name
+                priceView.text = getString(R.string.offer_price_format, formatNumber(offer.vp))
+
+                val iconUrl = offer.iconUrl.trim()
+                if (iconUrl.isEmpty()) {
+                    iconView.setImageResource(R.drawable.ic_skin_placeholder)
+                    iconView.contentDescription = getString(R.string.offer_icon_placeholder_desc)
+                } else {
+                    iconView.contentDescription = getString(R.string.offer_icon_desc, offer.name)
+                    iconView.load(iconUrl) {
+                        crossfade(true)
+                        placeholder(R.drawable.ic_skin_placeholder)
+                        error(R.drawable.ic_skin_placeholder)
+                        fallback(R.drawable.ic_skin_placeholder)
+                    }
+                }
                 offersContainer.addView(row)
             }
         }

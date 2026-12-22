@@ -38,7 +38,8 @@ data class SkinInfo(
 data class DailyOffer(
     val itemId: String,
     val name: String,
-    val vp: Int
+    val vp: Int,
+    val iconUrl: String = ""
 )
 
 data class WalletBalance(
@@ -247,7 +248,7 @@ object RiotStoreApi {
             if (uuid.isBlank()) continue
             catalog[uuid] = SkinInfo(
                 name = item.optString("displayName").ifBlank { uuid.take(8) },
-                iconUrl = item.optString("displayIcon")
+                iconUrl = cleanIconUrl(item.optString("displayIcon"))
             )
         }
         skinCatalogCache = catalog
@@ -353,6 +354,13 @@ object RiotStoreApi {
         }
     }
 
+    /** skinlevels 응답의 displayIcon은 null/빈 문자열인 레벨(주로 2레벨 이상)도 있어서 빈 값으로 정리한다. */
+    private fun cleanIconUrl(raw: String?): String {
+        val value = raw?.trim().orEmpty()
+        if (value.isEmpty() || value == "null") return ""
+        return if (value.startsWith("https://") || value.startsWith("http://")) value else ""
+    }
+
     private fun parseDailyOffers(panel: JSONObject, catalog: Map<String, SkinInfo>): List<DailyOffer> {
         val offers = ArrayList<DailyOffer>()
 
@@ -379,7 +387,8 @@ object RiotStoreApi {
                     DailyOffer(
                         itemId = itemId,
                         name = catalog[itemId]?.name ?: "알 수 없는 스킨 (${itemId.take(8)})",
-                        vp = vp
+                        vp = vp,
+                        iconUrl = catalog[itemId]?.iconUrl.orEmpty()
                     )
                 )
             }
@@ -396,7 +405,8 @@ object RiotStoreApi {
                         DailyOffer(
                             itemId = itemId,
                             name = catalog[itemId]?.name ?: "알 수 없는 스킨 (${itemId.take(8)})",
-                            vp = 0
+                            vp = 0,
+                            iconUrl = catalog[itemId]?.iconUrl.orEmpty()
                         )
                     )
                 }

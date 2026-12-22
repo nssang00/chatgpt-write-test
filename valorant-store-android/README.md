@@ -1,11 +1,12 @@
 # 발로란트 일일 상점 — Android 앱 (Kotlin)
 
 라이엇 계정으로 로그인해 **오늘의 일일 상점 4종**과 **VP/RP 잔액**, **초기화까지 남은 시간**을 보여 주는 안드로이드 앱입니다.
+각 스킨은 **스킨 이미지(`displayIcon`) + 한국어 이름 + VP 가격** 카드로 표시됩니다.
 이전 앱에서 발생하던 **헤더 오류(INVALID_HEADERS / HEADER_INVALID)** 를 피하도록 요청 헤더 구성을 맞춘 버전입니다.
 
 - 언어: Kotlin
 - 최소 SDK: 26 (Android 8.0) / 타깃 SDK: 35 (Android 15)
-- 네트워크: OkHttp 4.12.0, 코루틴(kotlinx-coroutines-android 1.8.1)
+- 네트워크: OkHttp 4.12.0, 코루틴(kotlinx-coroutines-android 1.8.1), 이미지 로딩 Coil 2.7.0
 - 로그인: 앱 내 WebView
 - Gradle: 8.9 (Wrapper 포함) / Android Gradle Plugin 8.7.3 / Kotlin 2.1.0
 
@@ -50,7 +51,7 @@ app/build/outputs/apk/debug/app-debug.apk
 3. 로그인이 완료되면 `playvalorant.com/opt_in` 주소로 넘어가는 순간을 앱이 감지해 WebView를 닫고, 자동으로:
    - 클라이언트 버전 조회 → Entitlements 토큰 발급 → 상점(v3) 조회 → 지갑 조회 → 스킨 이름 매칭
    순서로 오늘의 상점을 불러옵니다.
-4. 화면에 계정(`게임이름#태그`), VP/RP 잔액, 초기화까지 남은 시간(실시간 카운트다운), 오늘의 스킨 4종(한국어 이름 + VP 가격)이 표시됩니다.
+4. 화면에 계정(`게임이름#태그`), VP/RP 잔액, 초기화까지 남은 시간(실시간 카운트다운), 오늘의 스킨 4종(스킨 이미지 + 한국어 이름 + VP 가격, 카드 형태)이 표시됩니다.
 
 로그인 토큰은 메모리에서만 사용하며 기기에 저장하지 않습니다. 앱을 다시 켜면 다시 로그인해야 합니다.
 
@@ -109,9 +110,11 @@ valorant-store-android/
         └── res/
             ├── layout/activity_main.xml
             ├── layout/activity_login.xml
+            ├── layout/item_offer.xml      # 스킨 카드 한 줄(이미지 96dp + 이름 + VP 가격)
             ├── values/{strings,colors,themes}.xml
             ├── values-v35/themes.xml
             ├── drawable/ic_launcher_foreground.xml
+            ├── drawable/bg_offer_card.xml, bg_offer_icon.xml, ic_skin_placeholder.xml
             └── mipmap-anydpi-v26/ic_launcher.xml
 ```
 
@@ -123,4 +126,5 @@ valorant-store-android/
 - 계정 정보를 저장·전송하지 않으며, 로그인 토큰은 앱 메모리에서만 쓰고 종료 시 사라집니다.
 - 앱 패키지명(`com.example.valstore`)을 바꾸려면 `app/build.gradle.kts`의 `namespace`/`applicationId`와 `AndroidManifest.xml`의 activity 이름(`.MainActivity` 등)을 함께 유지하면 됩니다.
 - 스킨 한국어 이름 매칭에 실패하면 `알 수 없는 스킨 (UUID 앞 8자)`로 표시됩니다.
+- 스킨 이미지(`displayIcon`)가 null/빈 값인 스킨(주로 2레벨 이상 변형)은 이미지 대신 플레이스홀더 아이콘이 표시되고, 이름·가격은 그대로 나옵니다.
 - 지갑 잔액 조회만 실패하면 상점 목록은 그대로 보여 주고 오류 메시지를 함께 표시합니다.

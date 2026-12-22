@@ -15,6 +15,10 @@
     <string name="title_offers">오늘의 상점</string>
     <string name="offers_empty">오늘의 상점 정보가 없습니다.</string>
     <string name="offer_row_format">%1$d. %2$s — %3$s VP</string>
+    <string name="offer_index_format">%1$02d</string>
+    <string name="offer_price_format">%1$s VP</string>
+    <string name="offer_icon_desc">%1$s 스킨 이미지</string>
+    <string name="offer_icon_placeholder_desc">스킨 이미지 없음</string>
 
     <string name="login_hint">라이엇 계정으로 로그인하세요. 완료되면 자동으로 상점을 불러옵니다.</string>
     <string name="btn_close">닫기</string>
