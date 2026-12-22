@@ -1,0 +1,163 @@
+name: WAN network emulation lab
+
+on:
+  push:
+    branches: ['test/wan-netem-lab']
+    paths:
+      - '.github/workflows/wan-netem-lab.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  emulate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [baseline, moderate, severe]
+    steps:
+      - name: Install Linux networking tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y iproute2 iputils-ping iperf3
+      - name: Build isolated network and measure
+        env:
+          PROFILE: ${{ matrix.profile }}
+        shell: bash
+        run: |
+          mkdir -p results
+          sudo --preserve-env=PROFILE bash <<'SCRIPT'
+          set -euo pipefail
+          cleanup() {
+            for n in lab-a lab-b lab-wan; do
+              ip netns pids "$n" 2>/dev/null | xargs -r kill 2>/dev/null || true
+              ip netns del "$n" 2>/dev/null || true
+            done
+            ip link del lab-va 2>/dev/null || true
+            ip link del lab-vb 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          case "$PROFILE" in
+            baseline) delay=0; jitter=0; loss=0; rate_ab=100; rate_ba=100; outage=0 ;;
+            moderate) delay=75; jitter=15; loss=2; rate_ab=5; rate_ba=2; outage=5 ;;
+            severe) delay=150; jitter=40; loss=5; rate_ab=5; rate_ba=1; outage=10 ;;
+            *) exit 1 ;;
+          esac
+          printf 'profile=%s\none_way_delay_ms=%s\none_way_jitter_ms=%s\none_way_loss_pct=%s\na_to_b_mbps=%s\nb_to_a_mbps=%s\noutage_s=%s\n' "$PROFILE" "$delay" "$jitter" "$loss" "$rate_ab" "$rate_ba" "$outage" | tee results/profile.txt
+          uname -a > results/kernel.txt
+          tc -V >> results/kernel.txt
+          iperf3 --version > results/iperf-version.txt
+          for n in lab-a lab-b lab-wan; do
+            ip netns add "$n"
+            ip -n "$n" link set lo up
+          done
+          ip link add lab-va type veth peer name lab-pa
+          ip link add lab-vb type veth peer name lab-pb
+          ip link set lab-va netns lab-a
+          ip link set lab-vb netns lab-b
+          ip link set lab-pa netns lab-wan
+          ip link set lab-pb netns lab-wan
+          ip -n lab-wan link add br0 type bridge stp_state 0
+          for p in lab-pa lab-pb; do
+            ip -n lab-wan link set "$p" master br0
+            ip -n lab-wan link set "$p" up
+          done
+          ip -n lab-wan link set br0 up
+          ip -n lab-a addr add 192.0.2.1/24 dev lab-va
+          ip -n lab-b addr add 192.0.2.2/24 dev lab-vb
+          ip -n lab-a link set lab-va up
+          ip -n lab-b link set lab-vb up
+          # Verify L2 connectivity before injecting impairment.
+          ip netns exec lab-a ping -c 3 -W 2 192.0.2.2 | tee results/precheck.txt
+          apply_profile() {
+            ip netns exec lab-wan tc qdisc replace dev lab-pb root netem limit 1000 delay "${delay}ms" "${jitter}ms" loss "${loss}%" rate "${rate_ab}mbit"
+            ip netns exec lab-wan tc qdisc replace dev lab-pa root netem limit 1000 delay "${delay}ms" "${jitter}ms" loss "${loss}%" rate "${rate_ba}mbit"
+          }
+          apply_profile
+          ip -n lab-wan -details link show > results/topology.txt
+          ip netns exec lab-wan bridge link show >> results/topology.txt
+          ip netns exec lab-wan tc -s qdisc show > results/qdisc-before.txt
+          # Ping results are intentionally retained even when impairment causes loss.
+          ip netns exec lab-a ping -D -n -i 0.2 -c 50 -W 2 192.0.2.2 > results/ping-steady.txt || true
+          cat results/ping-steady.txt
+          # Each transfer has its own server instance; JSON gives measured throughput and loss.
+          for proto in tcp udp; do
+            for direction in forward reverse; do
+              args=()
+              if [[ "$proto" == udp ]]; then args+=(-u -b 500K -l 1200); fi
+              if [[ "$direction" == reverse ]]; then args+=(-R); fi
+              ip netns exec lab-b iperf3 -s -1 > "results/server-$proto-$direction.log" 2>&1 &
+              server=$!
+              sleep 0.5
+              rc=0
+              timeout 45s ip netns exec lab-a iperf3 -c 192.0.2.2 -t 12 -J --connect-timeout 5000 "${args[@]}" > "results/$proto-$direction.json" 2> "results/$proto-$direction.err" || rc=$?
+              echo "$rc" > "results/$proto-$direction.exit"
+              kill "$server" 2>/dev/null || true
+              wait "$server" 2>/dev/null || true
+              if [[ "$PROFILE" == baseline && "$rc" != 0 ]]; then exit "$rc"; fi
+            done
+          done
+          # Capture an entire loss/recovery interval, without modifying runner networking.
+          if (( outage > 0 )); then
+            count=$(( (outage+12)*5 ))
+            ip netns exec lab-a ping -D -n -i 0.2 -c "$count" -W 2 192.0.2.2 > results/ping-outage.txt &
+            ping_pid=$!
+            sleep 4
+            date -u +%s.%N | tee results/outage-start.txt
+            ip netns exec lab-wan tc qdisc replace dev lab-pa root netem loss 100%
+            ip netns exec lab-wan tc qdisc replace dev lab-pb root netem loss 100%
+            sleep "$outage"
+            apply_profile
+            date -u +%s.%N | tee results/outage-end.txt
+            wait "$ping_pid" || true
+            cat results/ping-outage.txt
+          fi
+          ip netns exec lab-wan tc -s qdisc show > results/qdisc-after.txt
+          ip netns exec lab-a ping -c 5 -W 2 192.0.2.2 | tee results/postcheck.txt
+          SCRIPT
+      - name: Summarize measurements
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re, os
+          root = pathlib.Path("results")
+          if not root.exists():
+              raise SystemExit("No measurements")
+          lines = ["### " + os.environ.get("PROFILE", "WAN profile"), "", "Synthetic parameters, not measured satellite-service specifications.", ""]
+          for p in sorted(root.glob("ping-*.txt")):
+              t=p.read_text()
+              lines.append(f"- **{p.stem}**: " + next((l for l in t.splitlines() if "packet loss" in l), "no summary"))
+              lines.extend("- " + l for l in t.splitlines() if "min/avg/max" in l)
+          lines += ["", "| Test | Received Mbps | UDP loss % | Error/exit |", "|---|---:|---:|---|"]
+          for p in sorted(root.glob("*.json")):
+              rc=p.with_suffix(".exit").read_text().strip() if p.with_suffix(".exit").exists() else "missing"
+              try:
+                  d=json.loads(p.read_text())
+                  e=d.get("end",{})
+                  s=e.get("sum_received") or e.get("sum") or {}
+                  mbps=s.get("bits_per_second",0)/1e6
+                  loss=(e.get("sum") or s).get("lost_percent","")
+                  err=str(d.get("error","")) or rc
+                  lines.append(f"| {p.stem} | {mbps:.3f} | {loss} | {err} |")
+              except Exception as e:
+                  lines.append(f"| {p.stem} | N/A | N/A | exit {rc}; invalid JSON |")
+          report="\n".join(lines)+"\n"
+          print(report)
+          (root/"summary.md").write_text(report)
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
+              f.write(report)
+          PY
+        env:
+          PROFILE: ${{ matrix.profile }}
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wan-lab-${{ matrix.profile }}
+          path: results/
+          if-no-files-found: warn
+          retention-days: 14
