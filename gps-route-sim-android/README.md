@@ -16,7 +16,8 @@
 ## 1. 주요 기능
 
 1. **지오코딩(주소 → 좌표)**
-   - Photon (`https://photon.komoot.io/api/?q=...&limit=5`) 우선 조회 → 실패/결과 없음 시 Nominatim (`https://nominatim.openstreetmap.org/search?format=json&q=...`) 폴백(전용 `User-Agent`·`Accept-Language: ko` 포함).
+   - Photon(`https://photon.komoot.io/api/?q=...&limit=5`)과 Nominatim(`https://nominatim.openstreetmap.org/search?format=json&q=...&accept-language=ko`)을 **병렬**로 요청합니다(전용 `User-Agent`·`Accept-Language: ko` 포함). Photon 결과가 우선이고, 실패·빈 결과·시간 초과(4.5초) 시 Nominatim(6.5초 한도) 결과를 사용합니다. 한글 검색어는 한국(`countrycode=KR` / `countrycodes=kr`) 결과를 우선합니다.
+   - OkHttp 타임아웃: connect 6초 / read 10초 / call 12초. 지오코딩은 각각 4.5초·6.5초에 취소(OkHttp `call.cancel()`)되고, 경로 조회(지오코딩+OSRM+구간 계산) 전체에 25초 상한이 있어 화면이 `조회 중...`에 오래 머물지 않습니다.
    - `37.5665,126.9780` 또는 `37.5665 126.9780` 같은 **위도,경도 직접 입력**도 지원합니다.
 2. **OSRM 실제 도로 경로**
    - `https://router.project-osrm.org/route/v1/driving/{lon1},{lat1};{lon2},{lat2}?overview=full&geometries=geojson&steps=true&annotations=true`
@@ -140,7 +141,7 @@ name,lat,lon,limit,radius
 
 | 항목 | 내용 |
 | --- | --- |
-| 지오코딩 | Photon → (실패 시) Nominatim. `lat,lng` 직접 입력은 네트워크 없이 처리 |
+| 지오코딩 | Photon·Nominatim을 병렬 조회(Photon 4.5초 → Nominatim 6.5초 한도, 한글이면 한국 결과 우선). `lat,lng` 직접 입력은 네트워크 없이 처리 |
 | 경로 | OSRM driving GeoJSON `overview=full` → `RoutePath`(포인트 목록 + 누적 거리) |
 | 기준 속도 | `v_cruise = min(총거리 / (목표분×60), 기본제한속도/3.6)` (최소 1 m/s) |
 | 구간 감속 | 진입 전 `d` m 에서 `v_max = sqrt(v_zone² + 2·a_decel·d)` 제한, `v_zone = (제한−2) km/h` |
@@ -186,8 +187,8 @@ gps-route-sim-android/
 
 - **교육·테스트용 앱입니다.** 실제 도로에서의 위치 조작은 법규·서비스 약관을 확인하세요.
 - **모의 위치 권한 오류**: `설정 > 개발자 옵션 > 모의 위치 앱 선택`에서 이 앱을 선택해야 합니다. (Android 6+)
-- **공개 API 한도**: OSRM 데모 서버(`router.project-osrm.org`), Photon, Nominatim 은 공개/무료 서비스로 요청 한도와 가용성이 바뀔 수 있습니다. 실패 시 배너에 원인이 표시됩니다. Nominatim 은 요청에 전용 `User-Agent`와 `Accept-Language: ko` 를 보냅니다.
-- **지도 타일**: OSMDroid 기본 MAPNIK 타일을 사용하며, 캐시는 앱 전용 저장소(`filesDir/osmdroid/tiles`)에 저장되어 별도 저장소 권한이 필요 없습니다. 인터넷이 없으면 타일이 흰색으로 보일 수 있습니다(경로·마커는 그대로 표시).
+- **공개 API 한도**: OSRM 데모 서버(`router.project-osrm.org`), Photon, Nominatim 은 공개/무료 서비스로 요청 한도와 가용성이 바뀔 수 있습니다. 실패·시간 초과 시 배너에 원인이 표시되고 `조회 중...` 상태가 해제됩니다. Nominatim 은 요청에 전용 `User-Agent`와 `Accept-Language: ko` 를 보냅니다.
+- **지도 타일**: OSMDroid 기본 MAPNIK 타일(`tile.openstreetmap.org`)을 사용하며, 캐시는 앱 전용 저장소(`filesDir/osmdroid/tiles`)에 저장되어 별도 저장소 권한이 필요 없습니다. `Configuration.userAgentValue` 는 반드시 제품명으로 시작해야 합니다(`GpsRouteSim/1.0 (com.example.gpsroutesim)`). OSM 타일 서버는 패키지명으로 시작하는 User-Agent(예: `com.example.gpsroutesim (...)`)를 차단해 `http://osm.wiki/Blocked` 오류 타일을 내려주므로, 이 형식을 바꾸면 지도가 다시 막힙니다. 지도 모서리에 `© OpenStreetMap contributors` 출처 표시(`CopyrightOverlay`)를 함께 표시합니다.
 - **Android 13+ 알림**: 알림 권한을 거부해도 시뮬레이션은 동작하지만 상태 알림이 보이지 않을 수 있습니다.
 - **제한속도 `-2 km/h`**: 감속 목표는 `구간 제한속도 − 2 km/h`(예: 30 → 28 km/h)이며, 최소 1 m/s(3.6 km/h)로 제한합니다.
 - **실제 교통 제약 미반영**: 신호등·정체·회전 제한은 반영하지 않는 시간 기반 속도 프로파일입니다. 경로는 OSRM driving 프로파일을 따릅니다.

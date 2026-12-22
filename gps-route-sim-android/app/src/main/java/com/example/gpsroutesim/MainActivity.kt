@@ -27,17 +27,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.CopyrightOverlay
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
 import java.io.File
+import java.io.IOException
 import java.util.Locale
+
+/** 경로 조회(지오코딩 + OSRM + 구간 계산) 전체를 기다리는 최대 시간. 이를 넘으면 오류를 보여주고 버튼을 되돌린다. */
+private const val ROUTE_QUERY_TIMEOUT_MS = 25_000L
 
 class MainActivity : AppCompatActivity() {
 
@@ -128,7 +134,10 @@ class MainActivity : AppCompatActivity() {
         val base = File(filesDir, "osmdroid")
         cfg.osmdroidBasePath = base
         cfg.osmdroidTileCache = File(base, "tiles")
-        cfg.userAgentValue = "$packageName (GpsRouteSimAndroid/1.0)"
+        // OSM 타일 서버 정책: User-Agent 는 앱 제품명/버전으로 시작해야 한다.
+        // 패키지명으로 시작하는 UA("com.example.gpsroutesim ...")는 차단되어 HTTP 200 + "osm.wiki/Blocked" 오류 타일이 내려온다.
+        // "GpsRouteSim/1.0 (com.example.gpsroutesim)" 형식은 정상 타일(HTTP 200, x-blocked 없음)을 반환한다.
+        cfg.userAgentValue = "GpsRouteSim/1.0 (${packageName})"
         cfg.tileFileSystemCacheMaxBytes = 60L * 1024L * 1024L
     }
 
@@ -168,6 +177,8 @@ class MainActivity : AppCompatActivity() {
                 }
             })
         )
+        // OSM 타일 사용 정책상 출처 표시(© OpenStreetMap contributors)를 지도 모서리에 항상 보여 준다.
+        map.overlays.add(CopyrightOverlay(this))
     }
 
     private fun setupControls() {
@@ -248,17 +259,34 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             try {
-                val fromDeferred = async(Dispatchers.IO) { RouteEngine.resolvePlace(originText, "출발지") }
-                val toDeferred = async(Dispatchers.IO) { RouteEngine.resolvePlace(destText, "도착지") }
-                val from = fromDeferred.await()
-                val to = toDeferred.await()
-                val plan = RouteEngine.fetchRoute(from, to)
+                // 네트워크 조회 + JSON 파싱/경로·구간 계산을 IO 스레드에서 하고, 전체에 25초 상한을 둔다.
+                // 상한을 넘거나 실패하면 반드시 아래 catch 로 빠져 "조회 중..." 에서 벗어난다.
+                val computed = withTimeoutOrNull(ROUTE_QUERY_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) {
+                        val fromDeferred = async { RouteEngine.resolvePlace(originText, "출발지") }
+                        val toDeferred = async { RouteEngine.resolvePlace(destText, "도착지") }
+                        val from = fromDeferred.await()
+                        val to = toDeferred.await()
+                        val plan = RouteEngine.fetchRoute(from, to)
+                        val path = plan.path
+                        val onRouteSeed = SpeedCameraCatalog.zonesOnRoute(path, SpeedCameraCatalog.builtInZones())
+                        val onRouteOsm = SpeedCameraCatalog.zonesOnRoute(path, plan.osmZones)
+                        RouteComputation(
+                            from = from,
+                            to = to,
+                            plan = plan,
+                            seedAndOsmZones = onRouteSeed + onRouteOsm,
+                            autoZones = SpeedCameraCatalog.autoZonesAlong(path)
+                        )
+                    }
+                } ?: throw IOException(getString(R.string.route_timeout_error))
 
+                val from = computed.from
+                val to = computed.to
+                val plan = computed.plan
                 val path = plan.path
-                val onRouteSeed = SpeedCameraCatalog.zonesOnRoute(path, SpeedCameraCatalog.builtInZones())
-                val onRouteOsm = SpeedCameraCatalog.zonesOnRoute(path, plan.osmZones)
-                seedAndOsmZones = onRouteSeed + onRouteOsm
-                autoZones = SpeedCameraCatalog.autoZonesAlong(path)
+                seedAndOsmZones = computed.seedAndOsmZones
+                autoZones = computed.autoZones
                 routePlan = plan
                 lastFinishedNotified = false
                 if (!SimulationBus.state.value.running) {
@@ -294,6 +322,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
+    private data class RouteComputation(
+        val from: PlaceResult,
+        val to: PlaceResult,
+        val plan: RoutePlan,
+        val seedAndOsmZones: List<SpeedZone>,
+        val autoZones: List<SpeedZone>
+    )
 
     private fun refreshEffectiveZones(redraw: Boolean) {
         val plan = routePlan

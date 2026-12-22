@@ -1,16 +1,25 @@
 package com.example.gpsroutesim
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import org.osmdroid.util.GeoPoint
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -385,11 +394,19 @@ object RouteEngine {
 
     const val USER_AGENT = "GpsRouteSimAndroid/1.0 (com.example.gpsroutesim; Android)"
 
+    /** Photon(1차) 응답 대기 한도. 공용 Photon 서버가 느려질 때 오래 붙잡지 않고 Nominatim 결과로 넘어간다. */
+    private const val PHOTON_TIMEOUT_MS = 4_500L
+
+    /** Nominatim(폴백) 응답 대기 한도. Photon 과 병렬로 요청하므로 전체 지오코딩은 약 6.5초 이내에 끝난다. */
+    private const val NOMINATIM_TIMEOUT_MS = 6_500L
+
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .callTimeout(45, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()
     }
@@ -404,7 +421,17 @@ object RouteEngine {
         return lat to lon
     }
 
-    /** 주소 문자열 -> 좌표. "lat,lng" 직접 입력도 지원한다. */
+    private fun containsHangul(text: String): Boolean = text.any { ch ->
+        ch in '\uAC00'..'\uD7A3' || ch in '\u1100'..'\u11FF' || ch in '\u3130'..'\u318F'
+    }
+
+    /**
+     * 주소 문자열 -> 좌표. "lat,lng" 직접 입력도 지원한다.
+     *
+     * Photon 과 Nominatim 을 **병렬**로 요청하고, 각각 짧은 한도(PHOTON_TIMEOUT_MS / NOMINATIM_TIMEOUT_MS)를 둔다.
+     * (기존에는 Photon 45초 -> Nominatim 45초 순차 대기여서 한 곳이 느려지면 UI 가 오래 "조회 중..."에 갇혔다.)
+     * Photon 결과가 있으면 우선 사용하고, 없거나 실패/시간 초과면 Nominatim 결과를 쓴다.
+     */
     suspend fun resolvePlace(query: String, role: String): PlaceResult {
         parseLatLng(query)?.let { (lat, lon) ->
             return PlaceResult(
@@ -414,22 +441,34 @@ object RouteEngine {
                 source = "coordinate"
             )
         }
-        val photon = try {
-            geocodePhoton(query)
-        } catch (e: Exception) {
-            emptyList()
+        val koreanQuery = containsHangul(query)
+        return coroutineScope {
+            val photonDeferred = async(Dispatchers.IO) {
+                safeGeocode(PHOTON_TIMEOUT_MS) { geocodePhoton(query, koreanQuery) }
+            }
+            val nominatimDeferred = async(Dispatchers.IO) {
+                safeGeocode(NOMINATIM_TIMEOUT_MS) { geocodeNominatim(query, koreanQuery) }
+            }
+            val photon = photonDeferred.await()
+            val nominatim = nominatimDeferred.await()
+            val best = photon?.firstOrNull() ?: nominatim?.firstOrNull()
+            best ?: throw IOException(
+                "${role} 위치를 찾지 못했습니다: \"$query\" (검색 결과 없음 또는 네트워크 응답 지연)"
+            )
         }
-        if (photon.isNotEmpty()) return photon.first()
-        val nominatim = try {
-            geocodeNominatim(query)
-        } catch (e: Exception) {
-            emptyList()
-        }
-        if (nominatim.isNotEmpty()) return nominatim.first()
-        throw IOException("${role} 위치를 찾지 못했습니다: \"$query\"")
     }
 
-    private suspend fun geocodePhoton(query: String): List<PlaceResult> {
+    /** 예외/시간 초과를 null 로 바꿔 폴백이 계속 진행되게 한다. 바깥 취소는 그대로 전파한다. */
+    private suspend fun <T> safeGeocode(timeoutMs: Long, block: suspend () -> T?): T? =
+        try {
+            withTimeoutOrNull(timeoutMs) { block() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+
+    private suspend fun geocodePhoton(query: String, koreanOnly: Boolean): List<PlaceResult> {
         val url = "https://photon.komoot.io/api/".toHttpUrl().newBuilder()
             .addQueryParameter("q", query)
             .addQueryParameter("limit", "5")
@@ -437,6 +476,7 @@ object RouteEngine {
         val body = httpGet(url.toString())
         val features = JSONObject(body).optJSONArray("features") ?: return emptyList()
         val out = ArrayList<PlaceResult>()
+        val koreanResults = ArrayList<PlaceResult>()
         for (i in 0 until features.length()) {
             val feature = features.optJSONObject(i) ?: continue
             val coords = feature.optJSONObject("geometry")?.optJSONArray("coordinates") ?: continue
@@ -464,18 +504,22 @@ object RouteEngine {
             } else {
                 parts.distinct().joinToString(" ")
             }
-            out.add(PlaceResult(label, lat, lon, "photon"))
+            val place = PlaceResult(label, lat, lon, "photon")
+            out.add(place)
+            if (props.optString("countrycode", "").equals("KR", ignoreCase = true)) koreanResults.add(place)
         }
-        return out
+        // 한글 검색어면 한국 결과를 우선한다(해외 동명 장소로 잘못 라우팅되는 것 방지).
+        return if (koreanOnly && koreanResults.isNotEmpty()) koreanResults else out
     }
 
-    private suspend fun geocodeNominatim(query: String): List<PlaceResult> {
-        val url = "https://nominatim.openstreetmap.org/search".toHttpUrl().newBuilder()
+    private suspend fun geocodeNominatim(query: String, koreanOnly: Boolean): List<PlaceResult> {
+        val builder = "https://nominatim.openstreetmap.org/search".toHttpUrl().newBuilder()
             .addQueryParameter("format", "json")
             .addQueryParameter("q", query)
             .addQueryParameter("limit", "5")
             .addQueryParameter("accept-language", "ko")
-            .build()
+        if (koreanOnly) builder.addQueryParameter("countrycodes", "kr")
+        val url = builder.build()
         val body = httpGet(url.toString(), mapOf("Accept-Language" to "ko"))
         val arr = JSONArray(body)
         val out = ArrayList<PlaceResult>()
@@ -584,18 +628,50 @@ object RouteEngine {
         }
     }
 
+    /**
+     * 비동기(enqueue) HTTP GET. OkHttp 콜백 기반이라 코루틴 취소/타임아웃 시 call.cancel() 로
+     * 실제 소켓 요청까지 즉시 끊긴다(기존 execute() 블로킹은 타임아웃까지 스레드를 붙잡았다).
+     */
     private suspend fun httpGet(url: String, extraHeaders: Map<String, String> = emptyMap()): String =
-        withContext(Dispatchers.IO) {
+        suspendCancellableCoroutine { cont ->
             val builder = Request.Builder()
                 .url(url)
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", "application/json")
             for ((k, v) in extraHeaders) builder.header(k, v)
-            client.newCall(builder.build()).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IOException("HTTP ${response.code} (${url.substringBefore('?')})")
+            val call = client.newCall(builder.build())
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) {
+                        cont.resumeWithException(e)
+                    }
                 }
-                response.body?.string() ?: throw IOException("빈 응답")
-            }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { resp ->
+                        try {
+                            if (!resp.isSuccessful) {
+                                if (cont.isActive) {
+                                    cont.resumeWithException(
+                                        IOException("HTTP ${resp.code} (${url.substringBefore('?')})")
+                                    )
+                                }
+                            } else {
+                                val text = resp.body?.string() ?: throw IOException("빈 응답")
+                                if (cont.isActive) {
+                                    cont.resume(text)
+                                }
+                            }
+                        } catch (e: Exception) {
+                            if (cont.isActive) {
+                                cont.resumeWithException(
+                                    e as? IOException ?: IOException(e.localizedMessage ?: "응답을 읽지 못했습니다")
+                                )
+                            }
+                        }
+                    }
+                }
+            })
         }
 }
