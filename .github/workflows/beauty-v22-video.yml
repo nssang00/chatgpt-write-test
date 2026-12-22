@@ -45,9 +45,9 @@ jobs:
                   assert p.shape[-1]==6
                   name=f"{i:03}"
                   cv2.imwrite(str(out/(name+".png")),im)
-                  p=cv2.resize(p,(256,144),interpolation=cv2.INTER_AREA)
+                  p=np.stack([cv2.resize(p[:,:,k],(256,144),interpolation=cv2.INTER_AREA) for k in range(6)],axis=-1)
                   np.savez_compressed(out/(name+".npz"),probabilities=p.astype(np.float16),pixel_sha256=np.array(e["pixel_sha256"]))
-                  entries.append(dict(file=name+".png",cache=name+".npz",timestamp_ms=e["timestamp_ms"]))
+                  entries.append(dict(file=name+".png",cache=name+".npz",timestamp_ms=e["timestamp_ms"],points=e["points"]))
           report=dict(source=j["source"],frames=entries,fps=j["fps"],median_inference_ms=float(np.median(times)),confidence_cache_resolution=[256,144],source_run=48491831647)
           print(json.dumps({k:v for k,v in report.items() if k!="frames"}));(out/"report.json").write_text(json.dumps(report))
           PY
