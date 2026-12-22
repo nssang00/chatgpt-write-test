@@ -65,7 +65,7 @@ class ExperimentalStoreActivity : Activity() {
     private lateinit var logStatus: TextView
     private var pendingExport: String? = null
 
-    private data class Offer(val id: String, val name: String, val image: String?, val vp: Int?)
+    private data class Offer(val id: String, val name: String, val image: String?, val vp: Int?, val night: Boolean = false, val originalVp: Int? = null, val discount: Int? = null)
     private data class Store(val offers: List<Offer>, val remaining: Int?)
 
     private fun d(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -144,7 +144,7 @@ class ExperimentalStoreActivity : Activity() {
             val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                 as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText(
-                "VAL DASH 진단", "VAL_DASH_v1.4.2: " + lastSafeDiagnostic
+                "VAL DASH 진단", "VAL_DASH_v1.4.3: " + lastSafeDiagnostic
             ))
             android.widget.Toast.makeText(
                 this, "오류 코드만 복사했습니다.", android.widget.Toast.LENGTH_SHORT
@@ -468,36 +468,17 @@ class ExperimentalStoreActivity : Activity() {
                 val storefront = jsonApi.storefront(shard, id, token, jwt, version)
                 val layout = storefront.optJSONObject("SkinsPanelLayout")
                     ?: throw StoreFailure("STORE_FORMAT_CHANGED")
-                val ids = layout.optJSONArray("SingleItemOffers")
-                val detailed = layout.optJSONArray("SingleItemStoreOffers")
-                val costs = mutableMapOf<String, Int>()
-                if (detailed != null) for (i in 0 until detailed.length()) {
-                    val entry = detailed.optJSONObject(i) ?: continue
-                    val identifier = entry.optString("OfferID")
-                    val vp = entry.optJSONObject("Cost")
-                        ?.optInt("85ad13f7-3d1b-5128-9eb2-7cd8ee0b5741", -1) ?: -1
-                    if (identifier.isNotBlank() && vp >= 0) costs[identifier] = vp
+                val daily = StorePayload.daily(layout)
+                if (daily.isEmpty()) throw StoreFailure("NO_OFFERS_IN_RESPONSE")
+                val night = StorePayload.nightMarket(storefront)
+                val catalog = skinCatalog()
+                fun resolve(offer: ParsedOffer, nightMarket: Boolean): Offer {
+                    val meta = catalog[offer.skinId]
+                    val name = meta?.optString("displayName")?.takeIf { it.isNotBlank() } ?: "스킨 " + offer.skinId.take(8)
+                    val image = meta?.optString("displayIcon")?.takeIf { isAllowedMedia(it) }
+                    return Offer(offer.skinId, name, image, offer.vp, nightMarket, offer.originalVp, offer.discount)
                 }
-                val unique = LinkedHashSet<String>()
-                if (ids != null) for (i in 0 until ids.length()) {
-                    val v = ids.optString(i)
-                    if (v.isNotBlank()) unique.add(v)
-                }
-                if (unique.isEmpty()) unique.addAll(costs.keys)
-                if (unique.isEmpty()) throw StoreFailure("NO_OFFERS_IN_RESPONSE")
-                val offers = unique.take(8).map { offerId ->
-                    var name = "스킨 " + offerId.take(8)
-                    var image: String? = null
-                    try {
-                        val meta = getJson("https://valorant-api.com/v1/weapons/skinlevels/" + offerId + "?language=ko-KR")
-                            .optJSONObject("data")
-                        name = meta?.optString("displayName")?.takeIf { it.isNotBlank() } ?: name
-                        image = meta?.optString("displayIcon")?.takeIf { isAllowedMedia(it) }
-                    } catch (_: Exception) {
-                        // Public asset lookup can fail independently; never invent a price.
-                    }
-                    Offer(offerId, name, image, costs[offerId])
-                }
+                val offers = daily.map { resolve(it, false) } + night.map { resolve(it, true) }
                 val remaining = layout.optInt("SingleItemOffersRemainingDurationInSeconds", -1)
                     .takeIf { it >= 0 }
                 runOnUiThread {
@@ -562,6 +543,25 @@ class ExperimentalStoreActivity : Activity() {
         }
     }
 
+    // Worker-thread only, public metadata; no account identifiers or credentials.
+    private var cachedCatalog = emptyMap<String, JSONObject>()
+    private var catalogAt = 0L
+    private fun skinCatalog(): Map<String, JSONObject> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (cachedCatalog.isNotEmpty() && now - catalogAt < 86400000L) return cachedCatalog
+        try {
+            val arr = getJson("https://valorant-api.com/v1/weapons/skinlevels?language=ko-KR").getJSONArray("data")
+            val fresh = mutableMapOf<String, JSONObject>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val key = item.optString("uuid").lowercase(Locale.ROOT)
+                if (key.isNotBlank()) fresh[key] = item
+            }
+            if (fresh.isNotEmpty()) { cachedCatalog = fresh; catalogAt = now }
+        } catch (_: Exception) { /* keep last known public metadata */ }
+        return cachedCatalog
+    }
+
     private fun isAllowedMedia(src: String): Boolean = try {
         val u = URL(src)
         u.protocol == "https" && u.host == "media.valorant-api.com"
@@ -569,7 +569,12 @@ class ExperimentalStoreActivity : Activity() {
 
     private fun renderStore(store: Store) {
         results.removeAllViews()
+        var lastNight: Boolean? = null
         for (offer in store.offers) {
+            if (lastNight != offer.night) {
+                results.addView(label(if (offer.night) "야시장" else "일일 상점", 16f, ink, true))
+                lastNight = offer.night
+            }
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -590,6 +595,7 @@ class ExperimentalStoreActivity : Activity() {
                 offer.vp?.let { it.toString() + " VP" } ?: "VP 가격 응답 없음",
                 12.5f, if (offer.vp == null) faded else accent, offer.vp != null
             ))
+            if (offer.night && offer.originalVp != null) details.addView(label("정가 " + offer.originalVp + " VP" + (offer.discount?.let { " · 할인 " + it + "%" } ?: ""), 11f, faded))
             item.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
             results.addView(item, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = d(9) })
             val image = offer.image

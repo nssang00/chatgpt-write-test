@@ -71,7 +71,7 @@ internal class RiotJsonApi(private val debug: DebugTrace? = null, private val an
                 decoded.optString("platformOSVersion").isBlank())
                 throw StoreFailure("LOCAL_PLATFORM_HEADER_INVALID")
             headers["X-Riot-ClientPlatform"] = encoded
-            headers["User-Agent"] = "VAL-DASH/1.4.2 (Android)"
+            headers["User-Agent"] = "VAL-DASH/1.4.3 (Android)"
         }
         return headers
     }
