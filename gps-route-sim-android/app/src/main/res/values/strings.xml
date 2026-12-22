@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GPS 경로 시뮬레이터</string>
+    <string name="header_title">📍 GPS 경로·감속 시뮬레이터</string>
+
+    <string name="hint_origin">출발지 (주소 또는 위도,경도)</string>
+    <string name="hint_dest">도착지 (주소 또는 위도,경도)</string>
+    <string name="label_minutes">목표 시간(분)</string>
+    <string name="label_base_limit">기본 제한속도(km/h)</string>
+    <string name="label_manual_limit">수동 구간 속도</string>
+    <string name="default_minutes">15</string>
+    <string name="default_base_limit">60</string>
+    <string name="cb_auto_zones">가상 단속구간 자동 배치</string>
+    <string name="cb_follow">지도 따라가기</string>
+    <string name="btn_route">경로 조회</string>
+    <string name="btn_route_loading">조회 중...</string>
+    <string name="btn_start">시뮬레이션 시작</string>
+    <string name="btn_stop">시뮬레이션 정지</string>
+    <string name="btn_import">구간 파일 가져오기</string>
+    <string name="unit_kmh"> km/h</string>
+
+    <string name="speed_placeholder">0</string>
+    <string name="limit_placeholder">제한 -- km/h</string>
+    <string name="limit_format">제한 %1$d km/h</string>
+    <string name="idle_hint">출발지와 도착지를 입력하고 경로를 조회하세요.</string>
+    <string name="route_loading">위치를 찾고 경로를 계산하는 중...</string>
+    <string name="route_summary">%1$s → %2$s\n총 거리 %3$.1f km · 목표 %4$.1f분 · 평균 %5$.1f km/h · 단속구간 %6$d개</string>
+    <string name="route_error">경로 조회 실패: %1$s</string>
+    <string name="progress_format">진행 %1$d%% · 남은 거리 %2$.1f km · 남은 시간 약 %3$s</string>
+    <string name="zone_approach_format">⚠️ 단속구간 접근 — %1$d km/h 이하로 감속 중: %2$s</string>
+    <string name="zone_inside_format">⚠️ 단속구간 통과 중 — %1$d km/h 이하 유지: %2$s</string>
+    <string name="zone_idle_format">단속구간 %1$d개 준비됨 · 지도를 길게 눌러 구간 추가</string>
+    <string name="arrived_message">🏁 도착했습니다</string>
+    <string name="msg_stopped">시뮬레이션을 정지했습니다.</string>
+    <string name="msg_stop_first">시뮬레이션 중에는 경로를 조회하거나 구간을 추가할 수 없습니다. 먼저 정지하세요.</string>
+    <string name="msg_query_route_first">먼저 경로를 조회하세요.</string>
+    <string name="msg_too_far_from_route">경로에서 %1$d m 떨어진 지점입니다. 경로 근처(300 m 이내)를 길게 누르세요.</string>
+    <string name="msg_zone_added">수동 단속구간 추가: %1$d km/h (경로 %2$d m 지점)</string>
+    <string name="msg_import_loading">구간 파일을 읽는 중...</string>
+    <string name="msg_import_result">%1$d개 구간을 가져왔습니다. (경로 위 구간만 표시·적용)</string>
+    <string name="msg_import_failed">구간 파일을 읽지 못했습니다: %1$s</string>
+    <string name="err_need_addresses">출발지와 도착지를 모두 입력하세요.</string>
+    <string name="err_invalid_minutes">목표 시간은 0보다 크고 600분 이하로 입력하세요.</string>
+    <string name="err_invalid_limit">기본 제한속도는 10~150 km/h로 입력하세요.</string>
+    <string name="err_no_route">먼저 경로를 조회하세요.</string>
+    <string name="permission_location_denied">위치 권한이 필요합니다. 설정에서 위치 권한을 허용해 주세요.</string>
+    <string name="mock_error_message">모의 위치 권한이 없습니다. 설정 &gt; 개발자 옵션 &gt; 모의 위치 앱 선택에서 이 앱(GPS 경로 시뮬레이터)을 선택하세요.</string>
+    <string name="mock_error_permission">위치 권한이 없어 시뮬레이션을 시작할 수 없습니다.</string>
+
+    <string name="notif_channel_name">GPS 경로 시뮬레이션</string>
+    <string name="notif_channel_desc">시뮬레이션 진행 상황과 단속구간 경고</string>
+    <string name="notif_title">GPS 경로 시뮬레이션</string>
+    <string name="notif_arrived">경로 시뮬레이션 도착</string>
+    <string name="notif_stopped">시뮬레이션이 정지되었습니다</string>
+    <string name="notif_headline">%1$d km/h · 제한 %2$d km/h · 진행 %3$d%%</string>
+    <string name="notif_detail">남은 거리 %1$.1f km · 남은 시간 약 %2$s</string>
+    <string name="notif_zone_approach">⚠️ 단속구간 감속 중: %1$s (%2$d km/h 이하)</string>
+    <string name="notif_zone_inside">⚠️ 단속구간 통과 중: %1$s (%2$d km/h 이하)</string>
+
+    <string name="marker_start">출발지</string>
+    <string name="marker_end">도착지</string>
+    <string name="marker_moving">현재 위치 (%1$d km/h)</string>
+
+    <string-array name="limit_options">
+        <item>30 km/h</item>
+        <item>50 km/h</item>
+        <item>60 km/h</item>
+        <item>70 km/h</item>
+        <item>80 km/h</item>
+    </string-array>
+</resources>

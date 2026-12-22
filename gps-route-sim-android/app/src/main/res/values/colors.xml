@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_dark">#0A1220</color>
+    <color name="panel">#121D2E</color>
+    <color name="panel_border">#22324A</color>
+    <color name="status_bg">#0F2236</color>
+    <color name="status_border">#1E4A63</color>
+    <color name="accent">#22D3EE</color>
+    <color name="accent_dark">#0E7490</color>
+    <color name="success">#22C55E</color>
+    <color name="danger">#EF4444</color>
+    <color name="warning">#F59E0B</color>
+    <color name="text_primary">#E6EEF8</color>
+    <color name="text_muted">#93A5BA</color>
+    <color name="input_bg">#0C1728</color>
+    <color name="input_border">#2B4058</color>
+    <color name="btn_secondary">#243449</color>
+    <color name="btn_dark_text">#04140A</color>
+    <color name="white">#FFFFFF</color>
+    <color name="ic_launcher_background">#0A1220</color>
+</resources>
