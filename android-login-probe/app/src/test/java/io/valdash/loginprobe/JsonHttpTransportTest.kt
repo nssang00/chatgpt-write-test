@@ -23,7 +23,7 @@ class JsonHttpTransportTest {
             assertEquals("POST", request.method)
             assertEquals("{}", request.body.readUtf8())
             assertEquals("2", request.getHeader("Content-Length"))
-            assertTrue(request.getHeader("Content-Type")!!.startsWith("application/json"))
+            assertEquals("application/json", request.getHeader("Content-Type"))
             assertEquals("synthetic", request.getHeader("X-Test-Header"))
             assertEquals("VAL-DASH/test (Android)", request.getHeader("User-Agent"))
         }

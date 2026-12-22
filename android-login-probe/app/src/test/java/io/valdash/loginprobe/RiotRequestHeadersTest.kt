@@ -23,7 +23,7 @@ class RiotRequestHeadersTest {
         assertEquals("Android", platform.getString("platformOS"))
         assertEquals("test-android-release", platform.getString("platformOSVersion"))
         assertEquals("Unknown", platform.getString("platformChipset"))
-        assertEquals("VAL-DASH/1.3.5 (Android)", headers["User-Agent"])
+        assertEquals("VAL-DASH/1.4.2 (Android)", headers["User-Agent"])
     }
 
     @Test fun productionHeadersReachLocalMockServerUnchanged() {
@@ -37,6 +37,8 @@ class RiotRequestHeadersTest {
             for ((name, value) in headers) assertEquals(value, request.getHeader(name))
             assertEquals("POST", request.method)
             assertEquals("{}", request.body.readUtf8())
+            assertEquals("application/json", request.getHeader("Content-Type"))
+            assertEquals("2", request.getHeader("Content-Length"))
             assertEquals(400, response.status)
             assertEquals(1, server.requestCount)
         }

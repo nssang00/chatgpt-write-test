@@ -144,7 +144,7 @@ class ExperimentalStoreActivity : Activity() {
             val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                 as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText(
-                "VAL DASH 진단", "VAL_DASH_v1.4.1: " + lastSafeDiagnostic
+                "VAL DASH 진단", "VAL_DASH_v1.4.2: " + lastSafeDiagnostic
             ))
             android.widget.Toast.makeText(
                 this, "오류 코드만 복사했습니다.", android.widget.Toast.LENGTH_SHORT

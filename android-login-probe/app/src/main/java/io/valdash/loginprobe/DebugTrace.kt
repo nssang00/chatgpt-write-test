@@ -17,7 +17,7 @@ internal class DebugTrace {
         lines.clear()
         omitted = 0
         start = System.nanoTime()
-        record("VAL_DASH_VERSION=1.4.1 TRACE_START_UTC=" + Instant.now())
+        record("VAL_DASH_VERSION=1.4.2 TRACE_START_UTC=" + Instant.now())
     }
 
     @Synchronized fun record(safe: String) {
@@ -48,9 +48,9 @@ internal class DebugTrace {
         request.header("X-Riot-Entitlements-JWT")?.let { fields.add("entitlement_format=" + tokenFormat(it)) }
         request.header("X-Riot-ClientVersion")?.let { fields.add("public_client_version=" + safeVersion(it)) }
         request.header("User-Agent")?.let {
-            fields.add("own_user_agent=" + if (it == "VAL-DASH/1.3.5 (Android)") it else "OTHER_REDACTED")
+            fields.add("own_user_agent=" + if (it == "VAL-DASH/1.4.2 (Android)") it else "OTHER_REDACTED")
         }
-        request.header("Content-Type")?.let { fields.add("content_type=" + if (it.startsWith("application/json")) "application/json" else "OTHER") }
+        request.header("Content-Type")?.let { fields.add("content_type=" + if (it == "application/json") "application/json" else if (it.startsWith("application/json;")) "JSON_WITH_PARAMETERS" else "OTHER") }
         request.header("Content-Length")?.let { fields.add("content_length=" + (it.toLongOrNull()?.takeIf { n -> n >= 0 } ?: "UNKNOWN")) }
         request.header("X-Riot-ClientPlatform")?.let { encoded ->
             val obj = try {

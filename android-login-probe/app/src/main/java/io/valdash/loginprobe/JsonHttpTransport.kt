@@ -59,7 +59,7 @@ internal class JsonHttpTransport(private val debug: DebugTrace? = null, private 
         builder.tag(SingleAttempt::class.java, SingleAttempt())
         when (method) {
             "GET" -> builder.get()
-            "POST" -> builder.post("{}".toRequestBody("application/json".toMediaType()))
+            "POST" -> builder.post(byteArrayOf(0x7b, 0x7d).toRequestBody("application/json".toMediaType()))
             else -> throw StoreFailure("UNSUPPORTED_METHOD")
         }
         val startedAt = System.nanoTime()
