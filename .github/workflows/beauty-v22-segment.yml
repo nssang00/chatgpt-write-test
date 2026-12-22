@@ -1,0 +1,45 @@
+name: Beauty SDK v2.2 segmentation validation
+on:
+  push:
+    branches: [beauty-sdk-v22-segmentation]
+    paths: ['.github/workflows/beauty-v22-segment.yml']
+permissions:
+  contents: read
+jobs:
+  segmentation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install 'numpy<2' mediapipe==0.10.21 opencv-contrib-python==4.11.0.86 scikit-image==0.25.2
+      - name: Real multiclass model inference
+        run: |
+          mkdir -p output
+          curl -fL --retry 2 https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite -o segment.tflite
+          python - <<'PY'
+          import cv2, numpy as np, mediapipe as mp, json, hashlib, time, pathlib
+          from skimage import data
+          from mediapipe.tasks import python
+          from mediapipe.tasks.python import vision
+          opt=vision.ImageSegmenterOptions(base_options=python.BaseOptions(model_asset_path="segment.tflite"),output_category_mask=True,output_confidence_masks=True)
+          rgb=data.astronaut()
+          with vision.ImageSegmenter.create_from_options(opt) as seg:
+              t=time.perf_counter()
+              res=seg.segment(mp.Image(image_format=mp.ImageFormat.SRGB,data=np.ascontiguousarray(rgb)))
+              ms=(time.perf_counter()-t)*1000
+              labels=np.asarray(res.category_mask.numpy_view()).copy()
+              probs=np.stack([np.asarray(x.numpy_view()).copy() for x in res.confidence_masks],axis=-1)
+              assert probs.shape[-1]==6 and labels.max()<=5
+              out=pathlib.Path("output")
+              bgr=cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR)
+              cv2.imwrite(str(out/"sample.png"),bgr)
+              np.savez_compressed(out/"segmentation.npz",probabilities=probs.astype(np.float32),category=labels.astype(np.uint8),pixel_sha256=np.array(hashlib.sha256(bgr.tobytes()).hexdigest()))
+              report=dict(classes=6,shape=list(probs.shape),category_counts=np.bincount(labels.ravel(),minlength=6).tolist(),inference_ms=ms,model_sha256=hashlib.sha256(pathlib.Path("segment.tflite").read_bytes()).hexdigest(),source="scikit-image astronaut",model="selfie_multiclass_256x256")
+              print(json.dumps(report));(out/"report.json").write_text(json.dumps(report))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beauty-v22-segmentation
+          path: output
