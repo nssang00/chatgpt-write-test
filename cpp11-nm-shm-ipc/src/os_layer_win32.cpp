@@ -203,7 +203,7 @@ void SlotLock::release() {
 bool SlotLock::is_held_alive(const std::string& channel, bool is_publisher,
                              uint32_t slot) {
   std::string name = slot_mutex_name(channel, is_publisher, slot);
-  HANDLE h = ::OpenMutexA(SYNCHRONIZE, FALSE, name.c_str());
+  HANDLE h = ::OpenMutexA(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, name.c_str());
   if (h == 0) {
     // Mutex object does not exist => nobody holds it => dead.
     return false;

@@ -51,6 +51,8 @@ set(IPC_TESTS
   test_subscriber_crash
   test_concurrent_init
   test_bounded_resources
+  test_typed_api
+  test_typed_process
 )
 
 foreach(t ${IPC_TESTS})

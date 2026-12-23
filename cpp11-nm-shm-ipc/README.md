@@ -1,6 +1,6 @@
 # cpp11-nm-shm-ipc
 
-Cross-platform (Linux + Windows), strict C++11, N:M crash-resilient **zero-copy**
+Cross-platform (Linux + Windows), strict C++11, N:M **zero-copy**
 shared-memory IPC library in the spirit of iceoryx2.
 
 - **Up to 64 publishers × 64 subscribers** on one named channel.
@@ -8,11 +8,11 @@ shared-memory IPC library in the spirit of iceoryx2.
   `uint32_t` chunk index or slot index.
 - **Zero-copy data path**: a publisher borrows a chunk (`LOANED`), writes the payload
   directly into shared memory, and publishes the chunk index into every active
-  subscriber's lock-free ring. Subscribers read the payload in place and release.
-- **Lock-free bounded MPMC ring per subscriber** (Vyukov sequence-number ring built
+  subscriber's ring. Subscribers read the payload in place and release.
+- **Bounded CAS-based MPMC ring per subscriber** (Vyukov sequence-number ring built
   from `std::atomic<uint64_t>` / `std::atomic<uint32_t>`), so N publishers publish
   concurrently to M subscribers with **no mutex on the data path**.
-- **Crash resilience through kernel-released OS locks**:
+- **Best-effort crash cleanup through kernel-released OS locks**:
   - Linux: `shm_open` / `ftruncate` / `mmap` + per-slot `fcntl(F_SETLK)` advisory
     lock files. The kernel releases the lock automatically on `SIGKILL`/crash.
   - Windows: `CreateFileMappingA` / `MapViewOfFile` + per-slot named Mutex
@@ -36,7 +36,8 @@ shared-memory IPC library in the spirit of iceoryx2.
 ```
 cpp11-nm-shm-ipc/
 ├── CMakeLists.txt
-├── include/shm_ipc/shm_ipc.hpp   # public API + shared-memory POD layout
+├── include/shm_ipc/ipc.hpp       # recommended typed API
+├── include/shm_ipc/shm_ipc.hpp   # advanced API + shared-memory layout
 ├── src/
 │   ├── shm_ipc.cpp               # channel / publisher / subscriber / reclaim core
 │   ├── os_layer.hpp              # platform abstraction
@@ -50,6 +51,8 @@ cpp11-nm-shm-ipc/
     ├── test_subscriber_crash.cpp # kill subscriber holding unread/borrowed chunks
     ├── test_concurrent_init.cpp  # racing segment creation/attachment
     ├── test_bounded_resources.cpp# pool exhaustion, ring overflow, zero leak
+    ├── test_typed_api.cpp        # typed API, RAII, capacity and overflow
+    ├── test_typed_process.cpp    # typed interprocess exchange and crash cleanup
     ├── process_util.{hpp,cpp}    # cross-platform child process spawn/kill/wait
     └── test_util.hpp / test_macros.hpp
 ```
@@ -66,59 +69,100 @@ FREE --(borrow CAS)--> LOANED --(publish CAS)--> PUBLISHED --(last reader releas
 reader_mask (64-bit atomic): bit i = subscriber slot i still holds the chunk.
 ```
 
-- `owner token = (slot_epoch << 8) | publisher_slot`, so ABA on a recycled slot is
-  impossible: a stale reclaimer's CAS `(LOANED, token) -> FREE` cannot match a new
-  publisher's chunk.
+- `owner token = (slot_epoch << 8) | publisher_slot`, which distinguishes publisher slot generations until the 24-bit epoch wraps.
 - Slot state is packed `(epoch << 32) | state`, with `state ∈ {FREE, CLAIMED, ACTIVE}`.
 - Subscriber ring cells carry the subscriber's epoch, so stale entries from a
   previous generation of a recycled slot are discarded on dequeue.
 - When a subscriber's bounded ring is full, the publisher drops the message **for
   that slow subscriber only** and clears that subscriber's reader bit (the chunk is
-  freed once no reader remains). Overflow never blocks publishers and never leaks.
+  freed once no reader remains in ordinary operation). Overflow does not wait for
+  the slow subscriber to consume messages.
 
-## API sketch
+## Recommended API (C++11)
+
+Include `shm_ipc/ipc.hpp` and use `shm_ipc::typed`. Only the channel name
+and the message type are required. Open subscribers before sending; the
+channel does not retain messages for future subscribers.
 
 ```cpp
-#include "shm_ipc/shm_ipc.hpp"
-using namespace shm_ipc;
+#include "shm_ipc/ipc.hpp"
+namespace ipc = shm_ipc::typed;
 
-struct Msg { uint32_t seq; uint32_t value; }; // trivially copyable
+struct Msg { uint32_t seq; uint32_t value; };
 
-ChannelOptions opts(512, 4096, 256); // chunks, chunk bytes, ring capacity (pow2)
+int main() {
+  ipc::Subscriber<Msg> sub;
+  ipc::Publisher<Msg> pub;
+  if (!sub.open("example") || !pub.open("example")) return 1;
 
-Publisher pub;
-pub.open("my_channel", opts);
-
-uint32_t chunk = pub.borrow<Msg>();          // LOANED
-Msg* m = pub.payload<Msg>(chunk);            // zero-copy write
-m->seq = 1; m->value = 42;
-uint32_t delivered = 0;
-pub.publish<Msg>(chunk, &delivered);         // -> PUBLISHED
-
-Subscriber sub;
-sub.open("my_channel", opts);
-uint32_t idx;
-while (sub.dequeue(&idx)) {
-  const Msg* r = sub.payload<Msg>(idx);      // zero-copy read
-  // ... use r ...
-  sub.release(idx);                          // last release -> FREE
+  Msg msg = {1, 42};
+  auto result = pub.publish(msg);
+  if (!result || result.delivered == 0) return 2;
+  Msg received;
+  if (sub.receive(received)) {
+    // received.seq == 1, received.value == 42
+  }
 }
-
-// Reclaim resources of crashed/killed peers
-Channel::ReclaimReport rep = Channel::reclaim("my_channel");
 ```
 
-Notes:
-- A `Publisher`/`Subscriber` must be opened and closed on the same thread
-  (Windows named mutexes are thread-owned).
-- Channel lifetime differs by platform: POSIX shared memory persists until
-  `Channel::destroy`, while a Windows named section object is destroyed as soon
-  as its last handle is closed (i.e. when the last `Channel`/`Publisher`/
-  `Subscriber` attachment closes). On Windows, keep at least one endpoint or
-  `Channel` handle open to keep the channel alive.
-- The data path is lock-free and wait-free per ring enqueue/dequeue (Vyukov ring);
-  memory ordering is `seq_cst` on chunk state/reader_mask transitions and
-  release/acquire on ring cells.
+`publish(value)` and `receive(value)` copy one fixed-size message into/out
+of shared memory. Use move-only loans and samples for **zero-copy**:
+
+```cpp
+if (auto loan = pub.loan()) {
+  loan->seq = 2;
+  loan->value = 99;
+  auto result = loan.publish(); // consumes the loan, even on failure
+  // result.accepted, result.delivered
+} // An unpublished loan is automatically cancelled.
+
+if (auto sample = sub.take()) {
+  // Read sample->seq or sample->value directly in shared memory.
+} // Automatically releases the chunk.
+```
+
+### Configuration and behavior
+
+- `open("channel")`: default subscriber queue depth 256.
+- `open("channel", 64)`: optional queue depth; rounded up to a power of two
+  (minimum 2). Pool size is twice the effective queue depth, and payload
+  capacity is derived from `sizeof(T)` (minimum 8 bytes). The first opener
+  sets the sizes; subsequent openers adopt them. The segment must fit the
+  OS shared-memory limit and the library's 2 GiB limit.
+- `PublishResult.accepted` indicates whether publishing succeeded, not
+  guaranteed delivery. `delivered` counts queues that accepted the message.
+  Full queues drop incoming messages for those subscribers. No subscriber
+  or a full queue can produce an accepted publish with zero deliveries.
+- `loan()`, `take()` and `receive()` do not wait for data/free chunks.
+  An empty loan or sample means the operation did not acquire a chunk.
+  `last_error()` explains an open failure or detected wrong payload size.
+- A channel must use the same message definition in all processes.
+  Different payload capacities are rejected on open, and different actual
+  payload sizes on receive. Equal-size but incompatible layouts cannot be
+  detected. Use different/versioned channel names for different schemas.
+  No pointers (including pointer members), strings, containers, or process-
+  local handles in a message. Messages must be trivial standard-layout types,
+  aligned at most 64 bytes. Initialize every field before publishing a loan.
+- Endpoints and guards are thread-affine: use and destroy them on the thread
+  that opened the endpoint. A loan/sample keeps its original endpoint and
+  mapping alive after the wrapper closes; release guards promptly. Do not
+  continue using a payload pointer after publishing/reset/destruction.
+- `close()` releases the wrapper's endpoint reference; an endpoint without
+  outstanding guards closes immediately. Destructors also close endpoints.
+- POSIX named segments persist until `Channel::destroy(name)`; on Windows a
+  segment disappears when its last handle closes. Only destroy a channel
+  when all participating endpoints (including guards) have stopped.
+
+### Advanced API
+
+The original `shm_ipc/shm_ipc.hpp` API remains available without changing
+existing callers: `Channel`, untyped `Publisher`/`Subscriber`, explicit
+`ChannelOptions`, chunk indices, manual release, statistics and
+`Channel::reclaim(name)` for crash cleanup. Reclaim only provides the
+existing best-effort recovery behavior; it is not a guarantee of recovery
+from interruption at every instruction (e.g. an interrupted queue enqueue).
+The CAS-based ring is nonblocking in the ordinary full/empty case but does
+not provide a wait-free or arbitrary publisher-crash recovery guarantee.
 
 ## Build & Test
 
@@ -128,5 +172,4 @@ cmake --build cpp11-nm-shm-ipc/build --parallel
 ctest --test-dir cpp11-nm-shm-ipc/build --output-on-failure
 ```
 
-CI runs the same build + `ctest` on `ubuntu-latest` and `windows-latest`
-(`.github/workflows/cpp11-ipc-ci.yml`).
+CI builds Debug and Release with GCC, Clang (Release), and MSVC, runs all tests, and repeats multiprocess and typed API tests to check regressions (`.github/workflows/cpp11-ipc-ci.yml`).

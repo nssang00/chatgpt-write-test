@@ -352,8 +352,6 @@ bool try_free_published_chunk(ChannelImpl* im, uint32_t idx) {
     if (d->reader_mask.load(kSC) != 0) return false;
     if (d->state_owner.compare_exchange_weak(
             cur, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) {
-      d->payload_size.store(0, std::memory_order_relaxed);
-      d->sequence.store(0, std::memory_order_relaxed);
       return true;
     }
   }
@@ -428,8 +426,6 @@ Channel::ReclaimReport reclaim_impl(ChannelImpl* im) {
       uint64_t expected = detail::pack_chunk(kChunkLoaned, token);
       if (d->state_owner.compare_exchange_strong(
               expected, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) {
-        d->payload_size.store(0, std::memory_order_relaxed);
-        d->sequence.store(0, std::memory_order_relaxed);
         d->reader_mask.store(0, std::memory_order_relaxed);
         ++rep.reclaimed_loaned_chunks;
         continue;
@@ -440,8 +436,6 @@ Channel::ReclaimReport reclaim_impl(ChannelImpl* im) {
           detail::chunk_owner(cur) == token && d->reader_mask.load(kSC) == 0) {
         if (d->state_owner.compare_exchange_strong(
                 cur, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) {
-          d->payload_size.store(0, std::memory_order_relaxed);
-          d->sequence.store(0, std::memory_order_relaxed);
           ++rep.freed_published_chunks;
         }
       }
@@ -487,8 +481,6 @@ Channel::ReclaimReport reclaim_impl(ChannelImpl* im) {
         if (detail::chunk_state(cur) == kChunkPublished) {
           if (d->state_owner.compare_exchange_strong(
                   cur, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) {
-            d->payload_size.store(0, std::memory_order_relaxed);
-            d->sequence.store(0, std::memory_order_relaxed);
             ++rep.freed_published_chunks;
           }
         }
@@ -687,8 +679,6 @@ void Publisher::close() {
       uint64_t expected = detail::pack_chunk(kChunkLoaned, impl_->token);
       if (d->state_owner.compare_exchange_strong(
               expected, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) {
-        d->payload_size.store(0, std::memory_order_relaxed);
-        d->sequence.store(0, std::memory_order_relaxed);
         d->reader_mask.store(0, std::memory_order_relaxed);
       }
     }
@@ -739,9 +729,9 @@ uint32_t Publisher::borrow_sized(uint32_t payload_size) {
     uint64_t cur = d->state_owner.load(std::memory_order_relaxed);
     if (detail::chunk_state(cur) != kChunkFree) continue;
     if (d->reader_mask.load(std::memory_order_relaxed) != 0) continue;
-    d->payload_size.store(payload_size, std::memory_order_relaxed);
     if (d->state_owner.compare_exchange_strong(
             cur, detail::pack_chunk(kChunkLoaned, impl_->token), kSC)) {
+      d->payload_size.store(payload_size, std::memory_order_relaxed);
       d->sequence.store(h->publish_seq.fetch_add(1, std::memory_order_relaxed),
                         std::memory_order_relaxed);
       return i;
@@ -802,8 +792,6 @@ bool Publisher::publish(uint32_t chunk_idx, uint32_t payload_size,
     uint64_t expected = expected_loaned;
     if (d->state_owner.compare_exchange_strong(
             expected, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) {
-      d->payload_size.store(0, std::memory_order_relaxed);
-      d->sequence.store(0, std::memory_order_relaxed);
       return true;
     }
     return false;
@@ -861,8 +849,6 @@ void Publisher::cancel(uint32_t chunk_idx) {
   uint64_t expected = detail::pack_chunk(kChunkLoaned, impl_->token);
   if (d->state_owner.compare_exchange_strong(
           expected, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) {
-    d->payload_size.store(0, std::memory_order_relaxed);
-    d->sequence.store(0, std::memory_order_relaxed);
     d->reader_mask.store(0, std::memory_order_relaxed);
   }
 }

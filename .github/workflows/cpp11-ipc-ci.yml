@@ -1,5 +1,4 @@
 name: cpp11-ipc-ci
-
 on:
   push:
     paths:
@@ -13,26 +12,35 @@ on:
 
 jobs:
   build-and-test:
-    name: ${{ matrix.os }} (C++11, cmake + ctest)
+    name: ${{ matrix.os }} / ${{ matrix.compiler }} / ${{ matrix.config }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - {os: ubuntu-latest, compiler: gcc, config: Release}
+          - {os: ubuntu-latest, compiler: gcc, config: Debug}
+          - {os: ubuntu-latest, compiler: clang, config: Release}
+          - {os: windows-latest, compiler: msvc, config: Release}
+          - {os: windows-latest, compiler: msvc, config: Debug}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Configure (CMake, strict C++11)
-        run: cmake -S cpp11-nm-shm-ipc -B cpp11-nm-shm-ipc/build -DCMAKE_BUILD_TYPE=Release
-
+      - uses: actions/checkout@v4
+      - name: Configure GCC
+        if: matrix.compiler == 'gcc'
+        run: cmake -S cpp11-nm-shm-ipc -B cpp11-nm-shm-ipc/build -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=${{ matrix.config }}
+      - name: Configure Clang
+        if: matrix.compiler == 'clang'
+        run: cmake -S cpp11-nm-shm-ipc -B cpp11-nm-shm-ipc/build -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=${{ matrix.config }}
+      - name: Configure MSVC
+        if: matrix.compiler == 'msvc'
+        run: cmake -S cpp11-nm-shm-ipc -B cpp11-nm-shm-ipc/build
       - name: Build
-        run: cmake --build cpp11-nm-shm-ipc/build --config Release --parallel
-
-      - name: Test (ctest)
-        run: ctest --test-dir cpp11-nm-shm-ipc/build -C Release --output-on-failure --timeout 120
-
+        run: cmake --build cpp11-nm-shm-ipc/build --config ${{ matrix.config }} --parallel
+      - name: Test all suites
+        run: ctest --test-dir cpp11-nm-shm-ipc/build -C ${{ matrix.config }} --output-on-failure --timeout 120
+      - name: Repeat concurrency and typed API tests
+        run: ctest --test-dir cpp11-nm-shm-ipc/build -C ${{ matrix.config }} --output-on-failure --timeout 120 --repeat until-fail:5 -R "test_(nm_mpmc|concurrent_init|publisher_crash|subscriber_crash|typed_api|typed_process)"
       - name: Cleanup POSIX shared memory segments
         if: always() && runner.os == 'Linux'
         run: rm -f /dev/shm/shm_ipc_* 2>/dev/null || true
