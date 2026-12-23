@@ -35,6 +35,13 @@ class MainActivity : AppCompatActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val local by lazy { LocalProfile(this) }
     private var summary: StoreSummary? = null
+    private var accountData: AccountData? = null
+    private var accountMetadata = AccountMetadata()
+    private var accountJob: Job? = null
+    private var accountLoading = false
+    private var accountError = ""
+    private val accountPrefs by lazy { getSharedPreferences("account_options", MODE_PRIVATE) }
+    private val autoAccount get() = accountPrefs.getBoolean("read_account_details", false)
     private var endAt = 0L
     private var loadedAt = 0L
     private var pending = false
@@ -69,7 +76,7 @@ class MainActivity : AppCompatActivity() {
         val root = column().apply { setBackgroundColor(bg); fitsSystemWindows = true }
         val head = row().apply { setPadding(dp(18), dp(12), dp(18), dp(8)) }
         head.addView(label("VAL DASH", 24f, accent, true), LinearLayout.LayoutParams(0, -2, 1f))
-        head.addView(label("2.4.0", 12f, muted))
+        head.addView(label("2.5.0", 12f, muted))
         root.addView(head)
         val scroll = ScrollView(this).apply { isFillViewport = true }
         body = column().apply { setPadding(dp(16), dp(6), dp(16), dp(18)) }
@@ -201,6 +208,17 @@ class MainActivity : AppCompatActivity() {
     }
     private fun startLogin(switch: Boolean) {
         if (pending) return
+        if (!accountPrefs.contains("read_account_details")) {
+            AlertDialog.Builder(this).setTitle("계정 상세 정보 조회")
+                .setMessage("로그인한 본인 계정의 보유 아이템, 장착 장비와 최근 경쟁전 기록을 자동 조회할까요? 비공식 읽기 전용 기능이며 서버에서 거부할 수 있습니다. 토큰은 저장하지 않습니다.")
+                .setNegativeButton("상점만 조회") { _, _ ->
+                    accountPrefs.edit().putBoolean("read_account_details", false).apply(); startLogin(switch)
+                }.setPositiveButton("동의 · 자동 조회") { _, _ ->
+                    accountPrefs.edit().putBoolean("read_account_details", true).apply(); startLogin(switch)
+                }.show()
+            return
+        }
+        clearAccountData()
         pending = true; error = ""
         if (switch) { summary = null; endAt = 0L; loadedAt = 0L }
         render()
@@ -224,8 +242,35 @@ class MainActivity : AppCompatActivity() {
                 summary = result; loadedAt = System.currentTimeMillis()
                 endAt = if (result.resetSeconds > 0) SystemClock.elapsedRealtime() + result.resetSeconds * 1000L else 0
                 pending = false; error = ""; render()
+                if (autoAccount) loadAccountDetails(tokens, result.account)
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { finishLogin("계정·상점 조회 실패. 네트워크 또는 로그인 상태를 확인하세요. 이전 조회 데이터는 갱신되지 않았습니다.") }
+        }
+    }
+    private fun clearAccountData() {
+        accountJob?.cancel(); accountJob = null; accountData = null
+        accountMetadata = AccountMetadata(); accountLoading = false; accountError = ""
+    }
+    private fun loadAccountDetails(tokens: RiotTokens, account: RiotAccount) {
+        clearAccountData(); accountLoading = true
+        if (tab == 4) render()
+        accountJob = scope.launch {
+            val job = coroutineContext[Job]!!
+            try {
+                val result = withContext(Dispatchers.IO) { RiotStoreApi.fetchAccountData(tokens, account) { job.isActive } }
+                if (summary?.account?.puuid != account.puuid || !autoAccount) return@launch
+                accountData = result
+                if (tab == 4) render()
+                val names = withContext(Dispatchers.IO) { PublicCatalog.accountMetadata() }
+                if (summary?.account?.puuid == account.puuid && autoAccount) accountMetadata = names
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { accountError = "계정 상세 조회 실패 · 로그인 상태 또는 서버 지원 여부를 확인하세요." }
+            finally {
+                if (job.isActive) {
+                    accountLoading = false
+                    if (tab == 4) render()
+                }
+            }
         }
     }
     private fun format(n: Int?) = n?.let { String.format(Locale.US, "%,d", it) } ?: "—"
@@ -367,11 +412,12 @@ class MainActivity : AppCompatActivity() {
         c.addView(label(summary?.let { "${it.account.region} · 현재 세션의 조회 결과" } ?: "게스트 · 로그인하지 않음", 13f, muted))
         c.block(button(if (summary == null) "라이엇 로그인" else "다른 계정으로 로그인", true) { startLogin(summary != null) }.apply { isEnabled = !pending })
         if (summary != null) c.block(button("로그아웃 · 로그인 쿠키 삭제") {
-            pending = true; summary = null; loadedAt = 0; endAt = 0; error = ""; render()
+            clearAccountData(); pending = true; summary = null; loadedAt = 0; endAt = 0; error = ""; render()
             clearCookies { if (!isDestroyed) { pending = false; render() } }
         }.apply { isEnabled = !pending })
         body.block(c); status(); balance()
         caption("계정별 관심·보유·장비·전적 기록은 기기 내부에 분리 저장합니다. 비밀번호와 토큰은 별도로 저장하지 않습니다.")
+        serverAccountCard()
         profileCard()
         vpCalculator()
         body.block(button("이 프로필의 로컬 기록 삭제") {
@@ -379,7 +425,123 @@ class MainActivity : AppCompatActivity() {
             AlertDialog.Builder(this).setTitle("로컬 기록 삭제").setMessage("관심 스킨, 보유 기록, 장비 구성과 직접 기록한 전적을 삭제합니다. Riot 계정에는 영향이 없습니다.")
                 .setNegativeButton("취소", null).setPositiveButton("삭제") { _, _ -> local.clear(key); render() }.show()
         })
-        caption("비공식 팬 프로젝트 · Riot Games와 제휴하지 않습니다. 실시간 보유 스킨·계정 레벨·경쟁전 전적은 연결되지 않았습니다.")
+        caption("비공식 팬 프로젝트 · Riot Games와 제휴하지 않습니다. 비공식 계정 조회는 서버 변경 또는 접근 거부로 실패할 수 있습니다. 게임 설정을 변경하지 않습니다.")
+    }
+    private fun serverAccountCard() {
+        title("실제 계정 데이터")
+        val c = card()
+        c.addView(label(if (autoAccount) "로그인 후 자동 조회: 켜짐" else "로그인 후 자동 조회: 꺼짐", 15f, ink, true))
+        c.block(button(if (autoAccount) "자동 조회 끄기" else "자동 조회 켜기", !autoAccount) {
+            if (autoAccount) {
+                accountPrefs.edit().putBoolean("read_account_details", false).apply()
+                clearAccountData(); render()
+            } else {
+                AlertDialog.Builder(this).setTitle("계정 상세 자동 조회")
+                    .setMessage("본인 계정의 보유 아이템, 장착 장비, 최근 경쟁전 기록을 조회합니다. 서버의 비공식 읽기 전용 기능으로, 조회 실패 시 상점 기능은 유지됩니다.")
+                    .setNegativeButton("취소", null).setPositiveButton("동의") { _, _ ->
+                        accountPrefs.edit().putBoolean("read_account_details", true).apply()
+                        startLogin(false)
+                    }.show()
+            }
+        }.apply { isEnabled = !pending })
+        if (summary != null && autoAccount) c.block(button("계정 데이터 다시 조회") { startLogin(false) }.apply { isEnabled = !pending && !accountLoading })
+        if (accountLoading) c.addView(label("계정 데이터 또는 공개 아이템 정보 조회 중…", 13f, muted))
+        if (accountError.isNotBlank()) c.addView(label(accountError, 13f, accent))
+        val data = accountData
+        if (data == null) {
+            c.addView(label(if (summary == null) "로그인 후 확인할 수 있습니다." else "조회된 데이터가 없습니다.", 13f, muted))
+            body.block(c); return
+        }
+        data.owned.forEach { (category, field) ->
+            val ids = field.value
+            if (ids == null) c.addView(label("$category · 조회 실패 (${field.error ?: "정보 없음"})", 13f, accent))
+            else c.block(button("$category · 보유 항목 ID ${ids.size}개") { showOwned(category, ids) })
+        }
+        val gear = data.gear.value
+        if (gear != null) {
+            c.addView(label("계정 레벨: ${gear.level?.toString() ?: "—"}", 16f, gold, true))
+            c.addView(label("카드: ${accountMetadata.name(gear.card)}", 13f))
+            c.addView(label("칭호: ${accountMetadata.name(gear.title)}", 13f))
+            c.block(button("현재 장착 장비 보기") { showGear(gear) })
+        } else c.addView(label("장착 장비 · 조회 실패 (${data.gear.error ?: "정보 없음"})", 13f, accent))
+        val ranked = data.ranked.value
+        if (ranked == null) c.addView(label("경쟁전 · 조회 실패 (${data.ranked.error ?: "정보 없음"})", 13f, accent))
+        else {
+            c.addView(label("최근 경쟁전 ${ranked.size}경기", 18f, ink, true))
+            ranked.firstOrNull()?.let {
+                c.addView(label("최근 경기 종료 기준 ${accountMetadata.tier(it.tier)} · ${it.rr?.toString() ?: "—"} RR", 16f, gold, true))
+            }
+            val completed = ranked.filter { it.result == "승리" || it.result == "패배" }
+            if (completed.isNotEmpty()) {
+                val wins = completed.count { it.result == "승리" }
+                c.addView(label("상세 확인 ${completed.size}경기 · 승률 " + String.format(Locale.US, "%.1f%%", wins * 100.0 / completed.size), 14f))
+            }
+            val kdRows = ranked.filter { it.kills != null && it.deaths != null }
+            val ds = kdRows.sumOf { it.deaths ?: 0 }
+            if (ds > 0) c.addView(label("상세 확인 ${kdRows.size}경기 · K/D " + String.format(Locale.US, "%.2f", kdRows.sumOf { it.kills ?: 0 }.toDouble() / ds), 14f))
+            ranked.forEach { match ->
+                val line = card(Color.rgb(53, 70, 89))
+                val map = accountMetadata.maps[match.mapId.lowercase()] ?: "맵 미확인"
+                val agent = accountMetadata.agents[match.agent.lowercase()] ?: "요원 미확인"
+                val rr = match.delta?.let { if (it >= 0) "+$it" else it.toString() } ?: "—"
+                line.addView(label("$map · ${match.result ?: "결과 미확인"} · $rr RR", 15f, ink, true))
+                line.addView(label("$agent · ${match.kills ?: "—"}/${match.deaths ?: "—"}/${match.assists ?: "—"}", 13f))
+                line.addView(label(match.start?.let { DateFormat.getDateTimeInstance().format(Date(it)) } ?: "시간 미확인", 12f, muted))
+                c.block(line)
+            }
+            data.detailNote?.let { c.addView(label(it, 13f, accent)) }
+            if (ranked.isEmpty()) c.addView(label("최근 경쟁전 기록 없음", 13f, muted))
+        }
+        c.addView(label("조회 결과는 이번 로그인 세션의 스냅샷입니다. 로컬 기록과 분리되며 실제 장착을 변경하지 않습니다.", 12f, muted))
+        body.block(c)
+    }
+    private fun showOwned(category: String, ids: Set<String>) {
+        val root = column().apply { setPadding(dp(12), dp(4), dp(12), dp(8)) }
+        val list = ListView(this)
+        val search = input("이름 검색")
+        val entries = ids.map { id -> accountMetadata.item(id) }.sortedBy { it.name }
+        val adapter = object : ArrayAdapter<SkinInfo>(this, android.R.layout.simple_list_item_1, entries.toMutableList()) {
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                val info = getItem(position) ?: return View(this@MainActivity)
+                return row().apply {
+                    setPadding(dp(4), dp(4), dp(4), dp(4))
+                    addView(image(info.iconUrl, 55), LinearLayout.LayoutParams(dp(90), dp(55)))
+                    addView(label(info.name, 14f), LinearLayout.LayoutParams(0, -2, 1f))
+                }
+            }
+        }
+        list.adapter = adapter
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                adapter.clear(); adapter.addAll(entries.filter { it.name.contains(s.toString(), true) }); adapter.notifyDataSetChanged()
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        root.addView(search)
+        root.addView(label("스킨 레벨과 크로마는 각각의 보유 ID 단위로 표시합니다.", 12f, muted))
+        root.addView(list, LinearLayout.LayoutParams(-1, dp(340)))
+        AlertDialog.Builder(this).setTitle("$category · ${ids.size}개").setView(root).setPositiveButton("닫기", null).show()
+    }
+    private fun showGear(gear: EquippedGear) {
+        val root = column().apply { setPadding(dp(12), dp(4), dp(12), dp(8)) }
+        fun itemRow(title: String, id: String, description: String = "") {
+            val cell = card()
+            val info = accountMetadata.item(id)
+            cell.addView(label(title, 14f, muted))
+            if (info.iconUrl.isNotBlank()) cell.addView(image(info.iconUrl, 78))
+            cell.addView(label(if (id.isBlank()) "—" else info.name, 15f, ink, true))
+            if (description.isNotBlank()) cell.addView(label(description, 12f, muted))
+            root.block(cell)
+        }
+        gear.guns.forEach { gun ->
+            itemRow(accountMetadata.weapons[gun.weaponId.lowercase()] ?: "무기",
+                gun.skinId.ifBlank { gun.levelId }, "크로마: ${accountMetadata.name(gun.chromaId)} · 장식: ${accountMetadata.name(gun.buddyId)}")
+        }
+        gear.sprays.forEachIndexed { i, id -> itemRow("스프레이 ${i+1}", id) }
+        itemRow("플레이어 카드", gear.card); itemRow("칭호", gear.title)
+        AlertDialog.Builder(this).setTitle("현재 장착 장비").setView(ScrollView(this).apply { addView(root) })
+            .setPositiveButton("닫기", null).show()
     }
     private fun input(hint: String, value: String = "", number: Boolean = false) = EditText(this).apply {
         this.hint = hint; setText(value); setSingleLine(); setTextColor(ink); setHintTextColor(muted)

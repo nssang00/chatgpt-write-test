@@ -313,6 +313,58 @@ object RiotStoreApi {
         )
     }
 
+    /** Read-only, current account only. No retry, redirects, or fallback client identity. */
+    fun fetchAccountData(tokens: RiotTokens, account: RiotAccount, active: () -> Boolean): AccountData {
+        val uid = decodeJwtPayload(tokens.accessToken).optString("sub")
+        require(uid == account.puuid && runCatching { java.util.UUID.fromString(uid).toString().equals(uid, true) }.getOrDefault(false))
+        require(account.shard in setOf("kr", "na", "eu", "ap"))
+        val version = fetchClientVersion()
+        val entitlement = fetchEntitlements(tokens.accessToken)
+        val headers = riotHeaders(tokens.accessToken, entitlement, version)
+        val reader = client.newBuilder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+        var blocked: String? = null
+        fun get(path: String): JSONObject {
+            if (!active()) throw RiotApiException("조회 취소")
+            blocked?.let { throw RiotApiException(it) }
+            val request = Request.Builder().url("https://pd.${account.shard}.a.pvp.net/$path").headers(headers).get().build()
+            return reader.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val error = "HTTP ${response.code}"
+                    if (response.code in listOf(401, 403, 429)) blocked = error
+                    throw RiotApiException(error)
+                }
+                JSONObject(response.body?.string().orEmpty())
+            }
+        }
+        fun <T> field(action: () -> T): AccountField<T> = try {
+            AccountField(value = action())
+        } catch (e: Exception) {
+            AccountField(error = if (e is RiotApiException) e.message else "응답 또는 연결 오류")
+        }
+        val categories = linkedMapOf(
+            "스킨" to "e7c63390-eda7-46e0-bb7a-a6abdacd2433",
+            "크로마" to "3ad1b2b2-acdb-4524-852f-954a76ddae0a",
+            "장식" to "dd3bf334-87f3-40bd-b043-682a57a8dc3a",
+            "카드" to "3f296c07-64c3-494c-923b-fe692a4fa1bd",
+            "스프레이" to "d5f120f8-ff8c-4aac-92ea-f2b5acbe9475",
+            "칭호" to "de7caa6b-adf7-4588-bbd1-143831e786c6"
+        )
+        val owned = categories.mapValues { (_, id) ->
+            field { AccountParser.owned(get("store/v1/entitlements/$uid/$id"), id) }
+        }
+        val gear = field { AccountParser.gear(get("personalization/v2/players/$uid/playerloadout"), uid) }
+        var detailNote: String? = null
+        val ranked = field {
+            AccountParser.ranked(get("mmr/v1/players/$uid/competitiveupdates?queue=competitive"), uid)
+                .map { match ->
+                    if (blocked != null || !runCatching { java.util.UUID.fromString(match.id).toString().equals(match.id, true) }.getOrDefault(false)) match
+                    else try { AccountParser.detail(match, get("match-details/v1/matches/${match.id}"), uid) }
+                    catch (e: Exception) { detailNote = "일부 상세 전적 조회 실패"; match }
+                }
+        }
+        return AccountData(owned, gear, ranked, detailNote)
+    }
+
     // ------------------------------------------------------------------
     // 내부 도우미
     // ------------------------------------------------------------------
@@ -416,3 +468,4 @@ object RiotStoreApi {
         return offers.take(4)
     }
 }
+

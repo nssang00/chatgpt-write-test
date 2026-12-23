@@ -1,4 +1,4 @@
-# VAL DASH 2.4.0
+# VAL DASH 2.5.0
 
 Unofficial Android VALORANT companion (Kotlin, Android 26+, target 35).
 
@@ -11,7 +11,7 @@ Unofficial Android VALORANT companion (Kotlin, Android 26+, target 35).
 * VP budget calculator (amounts, not real-money pricing).
 
 ## Not implemented / limitations
-* Server-side inventory, equipment, account levels, ranked RR, match history, Night Market, accessory store, featured bundle offers and background store polling are not connected. Need documented, appropriate access and consent; no invented statistics or simulated live status.
+* Server-side account details are an opt-in experimental snapshot in 2.5.0 (see below). Night Market, accessory store, featured bundle offers and background store polling are not connected. No invented statistics or simulated live status.
 * Local records are scoped by hashed account ID; they remain until the user deletes that profile's data. Guest records are separate.
 * Login may need to be repeated after process death or a configuration change. No automated login, no credential storage, no automatic purchase or changes to in-game equipment.
 * Skin media availability depends on the public catalog. Videos open an external viewer.
@@ -19,4 +19,9 @@ Unofficial Android VALORANT companion (Kotlin, Android 26+, target 35).
 * Debug APK only; real-device login and UI acceptance testing are required.
 
 ## Build
-From repository root: `gradle -p valorant-store-android --no-daemon assembleDebug` (JDK 17, Gradle 8.9, SDK 35); GitHub Actions workflow `build-valorant-apk.yml` uploads `valdash-2-4-0-debug-apk`.
+From repository root: `gradle -p valorant-store-android --no-daemon assembleDebug` (JDK 17, Gradle 8.9, SDK 35); GitHub Actions workflow `build-valorant-apk.yml` uploads `valdash-2-5-0-debug-apk`.
+
+## 2.5.0 account data experiment
+- Opt-in read-only snapshot after store login, scoped to the current account. Owned cosmetics (six categories), equipped gear, account level, ten recent competitive updates and completed personal match statistics. Public metadata maps item IDs, agents, maps, tiers to display names. Per-feature failure states and cancellation; logout/account switch clears snapshot.
+- Uses the existing client/session request infrastructure unchanged; no new login identity, retry on access denial, or game state mutations. Unauthorized, forbidden or rate-limited additional requests stop. No new stored credentials. Separate from local manual records.
+- Community-documented endpoints, not an officially supported or approved third-party API. Live access has not been verified; it can fail or change. User consent is required separately. Only completed own-match rows are retained.
