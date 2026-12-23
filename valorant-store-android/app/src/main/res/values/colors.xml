@@ -5,5 +5,7 @@
     <color name="valorant_red">#FF4655</color>
     <color name="valorant_offwhite">#ECE8E1</color>
     <color name="valorant_muted">#8B978F</color>
+    <color name="valorant_win">#3DD68C</color>
+    <color name="valorant_loss">#FF6B6B</color>
     <color name="ic_launcher_background">#0F1923</color>
 </resources>

@@ -8,7 +8,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URLDecoder
+import java.text.Collator
 import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /** Riot API 호출 중 발생한, 화면에 그대로 보여 줄 수 있는 오류. */
@@ -56,6 +58,75 @@ data class StoreSummary(
     val walletError: String? = null
 )
 
+/** 로그인 직후 한 번 만들어 여러 탭(상점·보유 스킨·장착 장비·경쟁전 전적)이 재사용하는 세션. */
+data class RiotSession(
+    val account: RiotAccount,
+    val accessToken: String,
+    val entitlementsToken: String,
+    val clientVersion: String
+)
+
+data class OwnedSkin(
+    val itemId: String,
+    val weaponName: String,
+    val name: String,
+    val iconUrl: String
+)
+
+data class LoadoutSlot(
+    val weaponName: String,
+    val skinName: String,
+    val chromaName: String,
+    val iconUrl: String,
+    val hasCharm: Boolean
+)
+
+data class LoadoutInfo(
+    val playerCardName: String,
+    val playerCardImageUrl: String,
+    val accountLevel: Int?,
+    val slots: List<LoadoutSlot>
+)
+
+data class CompetitiveMatch(
+    val matchId: String,
+    val mapName: String,
+    val startTimeMillis: Long,
+    val tierAfter: Int,
+    val tierBefore: Int,
+    val tierName: String,
+    val tierIconUrl: String,
+    val rrAfter: Int,
+    val rrEarned: Int,
+    val movementLabel: String
+)
+
+private data class SkinCatalogEntry(
+    val skinId: String,
+    val weaponId: String,
+    val weaponName: String,
+    val skinName: String,
+    val iconUrl: String
+)
+
+private data class ChromaCatalogEntry(
+    val skinId: String,
+    val name: String,
+    val iconUrl: String
+)
+
+private class WeaponCatalog(
+    val byLevelId: Map<String, SkinCatalogEntry>,
+    val bySkinId: Map<String, SkinCatalogEntry>,
+    val byChromaId: Map<String, ChromaCatalogEntry>,
+    val weaponNames: Map<String, String>
+)
+
+private data class TierInfo(
+    val name: String,
+    val iconUrl: String
+)
+
 /**
  * 발로란트 일일 상점 조회에 필요한 Riot 내부 엔드포인트를 감싼다.
  *
@@ -68,6 +139,9 @@ object RiotStoreApi {
 
     const val VP_UUID = "85ad13f7-3d1b-5128-9eb2-7cd8ee0b5741"
     const val RP_UUID = "e59aa87c-4cbf-517a-5983-6e81511be9b7"
+
+    /** entitlement 타입 UUID: 보유 스킨(스킨 레벨) 목록. */
+    const val SKIN_TYPE_UUID = "e7c63390-eda7-46e0-bb7a-a6abdacd2433"
 
     /** 공백 없이 직렬화한 PC 플랫폼 JSON. 이 값 자체가 서버 검증 대상이라 형식을 바꾸면 안 된다. */
     private const val CLIENT_PLATFORM_JSON =
@@ -93,6 +167,18 @@ object RiotStoreApi {
 
     @Volatile
     private var skinCatalogCache: Map<String, SkinInfo>? = null
+
+    @Volatile
+    private var weaponCatalogCache: WeaponCatalog? = null
+
+    @Volatile
+    private var mapCatalogCache: Map<String, String>? = null
+
+    @Volatile
+    private var tierCatalogCache: Map<Int, TierInfo>? = null
+
+    @Volatile
+    private var playerCardCache: Map<String, Pair<String, String>> = emptyMap()
 
     // ------------------------------------------------------------------
     // 로그인 리다이렉트 파싱 / JWT
@@ -265,7 +351,23 @@ object RiotStoreApi {
      *
      * 지갑/스킨 카탈로그 실패는 치명적이지 않으므로 상점 결과는 그대로 보여 주고 오류만 함께 돌려준다.
      */
-    fun fetchStoreSummary(tokens: RiotTokens): StoreSummary {
+    /**
+     * 로그인 토큰으로 세션을 만든다: 토큰 해석 → 클라이언트 버전 조회 → Entitlements 토큰 발급.
+     * 이후 모든 탭(상점·보유 스킨·장착 장비·경쟁전 전적)이 이 세션을 재사용한다.
+     */
+    fun createSession(tokens: RiotTokens): RiotSession {
+        val account = decodeAccount(tokens)
+        val clientVersion = fetchClientVersion()
+        val entitlementsToken = fetchEntitlements(tokens.accessToken)
+        return RiotSession(
+            account = account,
+            accessToken = tokens.accessToken,
+            entitlementsToken = entitlementsToken,
+            clientVersion = clientVersion
+        )
+    }
+
+    private fun decodeAccount(tokens: RiotTokens): RiotAccount {
         val accessClaims = decodeJwtPayload(tokens.accessToken)
         val puuid = accessClaims.optString("sub").takeIf { it.isNotBlank() }
             ?: throw RiotApiException("토큰에서 PUUID(sub)를 찾지 못했습니다.")
@@ -278,20 +380,24 @@ object RiotStoreApi {
 
         val idClaims = tokens.idToken?.let { decodeJwtPayload(it) } ?: JSONObject()
         val acct = idClaims.optJSONObject("acct") ?: JSONObject()
-        val account = RiotAccount(
+        return RiotAccount(
             puuid = puuid,
             region = region.uppercase(),
             shard = shard,
             gameName = acct.optString("game_name"),
             tagLine = acct.optString("tag_line")
         )
+    }
 
-        val clientVersion = fetchClientVersion()
-        val entitlementsToken = fetchEntitlements(tokens.accessToken)
-        val storefront = fetchStorefront(shard, puuid, tokens.accessToken, entitlementsToken, clientVersion)
+    /** 세션을 재사용해 오늘의 상점·지갑을 조회한다. */
+    fun fetchStore(session: RiotSession): StoreSummary {
+        val account = session.account
+        val storefront = fetchStorefront(
+            account.shard, account.puuid, session.accessToken, session.entitlementsToken, session.clientVersion
+        )
 
         val walletResult = runCatching {
-            fetchWallet(shard, puuid, tokens.accessToken, entitlementsToken, clientVersion)
+            fetchWallet(account.shard, account.puuid, session.accessToken, session.entitlementsToken, session.clientVersion)
         }
         val wallet = walletResult.getOrNull()
         val walletError = walletResult.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
@@ -312,6 +418,414 @@ object RiotStoreApi {
             walletError = walletError
         )
     }
+
+    /**
+     * 로그인 토큰만 가지고 클라이언트 버전 → entitlements → 상점 → 지갑 → 스킨 카탈로그 순서로
+     * 오늘의 상점을 조회한다. (이전 버전 호환용 진입점)
+     */
+    fun fetchStoreSummary(tokens: RiotTokens): StoreSummary = fetchStore(createSession(tokens))
+
+    // ------------------------------------------------------------------
+    // 보유 스킨
+    // ------------------------------------------------------------------
+
+    /**
+     * GET https://pd.{shard}.a.pvp.net/store/v1/entitlements/{puuid}/e7c63390-eda7-46e0-bb7a-a6abdacd2433
+     * 보유 스킨(스킨 레벨 UUID)을 한국어 이름·무기명·이미지와 함께 돌려준다.
+     */
+    fun fetchOwnedSkins(session: RiotSession): List<OwnedSkin> {
+        val ids = fetchOwnedSkinItemIds(session)
+        if (ids.isEmpty()) return emptyList()
+
+        val catalog = fetchWeaponCatalog()
+        var levelFallback: Map<String, SkinInfo>? = null
+        val unique = LinkedHashMap<String, OwnedSkin>()
+
+        for (id in ids) {
+            val entry = catalog.byLevelId[id] ?: catalog.bySkinId[id]
+            if (entry != null) {
+                if (!unique.containsKey(entry.skinId)) {
+                    unique[entry.skinId] = OwnedSkin(
+                        itemId = id,
+                        weaponName = entry.weaponName,
+                        name = entry.skinName,
+                        iconUrl = entry.iconUrl
+                    )
+                }
+                continue
+            }
+            if (levelFallback == null) {
+                levelFallback = runCatching { fetchSkinCatalog() }.getOrDefault(emptyMap())
+            }
+            val info = levelFallback[id]
+            val key = "item:$id"
+            if (!unique.containsKey(key)) {
+                unique[key] = OwnedSkin(
+                    itemId = id,
+                    weaponName = "기타",
+                    name = info?.name ?: "알 수 없는 스킨 (${id.take(8)})",
+                    iconUrl = info?.iconUrl.orEmpty()
+                )
+            }
+        }
+
+        val collator = Collator.getInstance(Locale.KOREAN)
+        return unique.values.sortedWith { a, b ->
+            val byWeapon = collator.compare(a.weaponName, b.weaponName)
+            if (byWeapon != 0) byWeapon else collator.compare(a.name, b.name)
+        }
+    }
+
+    private fun fetchOwnedSkinItemIds(session: RiotSession): List<String> {
+        val account = session.account
+        val request = Request.Builder()
+            .url("https://pd.${account.shard}.a.pvp.net/store/v1/entitlements/${account.puuid}/$SKIN_TYPE_UUID")
+            .headers(riotHeaders(session.accessToken, session.entitlementsToken, session.clientVersion))
+            .get()
+            .build()
+        val json = execute(request, "보유 스킨 조회")
+        val entitlements = json.optJSONArray("Entitlements") ?: return emptyList()
+        val ids = ArrayList<String>(entitlements.length())
+        for (i in 0 until entitlements.length()) {
+            val item = entitlements.optJSONObject(i) ?: continue
+            val id = item.optString("ItemID").trim().lowercase()
+            if (id.isNotEmpty()) ids.add(id)
+        }
+        return ids
+    }
+
+    // ------------------------------------------------------------------
+    // 장착 장비
+    // ------------------------------------------------------------------
+
+    /**
+     * GET https://pd.{shard}.a.pvp.net/personalization/v2/players/{puuid}/playerloadout
+     * 장착 중인 무기 스킨·변형·플레이어 카드를 한국어 정보로 돌려준다.
+     */
+    fun fetchLoadout(session: RiotSession): LoadoutInfo {
+        val account = session.account
+        val request = Request.Builder()
+            .url("https://pd.${account.shard}.a.pvp.net/personalization/v2/players/${account.puuid}/playerloadout")
+            .headers(riotHeaders(session.accessToken, session.entitlementsToken, session.clientVersion))
+            .get()
+            .build()
+        val json = execute(request, "장착 장비 조회")
+
+        val identity = json.optJSONObject("Identity") ?: JSONObject()
+        val cardId = identity.optString("PlayerCardID")
+            .ifBlank { json.optJSONObject("PlayerCard")?.optString("ID").orEmpty() }
+            .trim()
+            .lowercase()
+        val accountLevel = if (identity.has("AccountLevel")) identity.optInt("AccountLevel", 0) else 0
+
+        val catalog = fetchWeaponCatalog()
+        var levelFallback: Map<String, SkinInfo>? = null
+        val slots = ArrayList<LoadoutSlot>()
+        val guns = json.optJSONArray("Guns")
+        if (guns != null) {
+            for (i in 0 until guns.length()) {
+                val gun = guns.optJSONObject(i) ?: continue
+                val weaponId = gun.optString("ID").trim().lowercase()
+                val skinId = gun.optString("SkinID").trim().lowercase()
+                val levelId = gun.optString("SkinLevelID").trim().lowercase()
+                val chromaId = gun.optString("ChromaID").trim().lowercase()
+
+                val weaponName = catalog.weaponNames[weaponId]
+                    ?: "알 수 없는 무기 (${weaponId.take(8)})"
+                val entry = catalog.bySkinId[skinId] ?: catalog.byLevelId[levelId]
+                val chroma = catalog.byChromaId[chromaId]
+
+                var skinName = entry?.skinName.orEmpty()
+                var iconUrl = entry?.iconUrl.orEmpty()
+                if (skinName.isBlank()) {
+                    if (levelFallback == null) {
+                        levelFallback = runCatching { fetchSkinCatalog() }.getOrDefault(emptyMap())
+                    }
+                    val info = levelFallback[levelId] ?: levelFallback[skinId]
+                    skinName = info?.name ?: "알 수 없는 스킨 (${levelId.take(8)})"
+                    iconUrl = info?.iconUrl.orEmpty()
+                }
+                val chromaIcon = chroma?.iconUrl.orEmpty()
+                if (chromaIcon.isNotBlank()) iconUrl = chromaIcon
+                val chromaName = chroma?.name.orEmpty()
+                    .takeIf { it.isNotBlank() && it != skinName && it != entry?.skinName }
+                    .orEmpty()
+                val hasCharm = gun.optString("CharmID").isNotBlank() || gun.optString("CharmLevelID").isNotBlank()
+
+                slots.add(
+                    LoadoutSlot(
+                        weaponName = weaponName,
+                        skinName = skinName,
+                        chromaName = chromaName,
+                        iconUrl = iconUrl,
+                        hasCharm = hasCharm
+                    )
+                )
+            }
+        }
+
+        var cardName = ""
+        var cardImageUrl = ""
+        if (cardId.isNotBlank()) {
+            val card = runCatching { fetchPlayerCard(cardId) }.getOrNull()
+            if (card != null) {
+                cardName = card.first
+                cardImageUrl = card.second
+            }
+        }
+
+        return LoadoutInfo(
+            playerCardName = cardName,
+            playerCardImageUrl = cardImageUrl,
+            accountLevel = accountLevel.takeIf { it > 0 },
+            slots = slots
+        )
+    }
+
+    private fun fetchPlayerCard(cardId: String): Pair<String, String> {
+        synchronized(playerCardCache) {
+            playerCardCache[cardId]?.let { return it }
+        }
+        val request = Request.Builder()
+            .url("https://valorant-api.com/v1/playercards/$cardId?language=ko-KR")
+            .get()
+            .header("Accept", JSON)
+            .header("User-Agent", DESKTOP_USER_AGENT)
+            .build()
+        val json = execute(request, "플레이어 카드 조회")
+        val data = json.optJSONObject("data")
+        val name = cleanText(data?.optString("displayName"))
+        var image = cleanIconUrl(data?.optString("wideArt"))
+        if (image.isEmpty()) image = cleanIconUrl(data?.optString("largeArt"))
+        if (image.isEmpty()) image = cleanIconUrl(data?.optString("smallArt"))
+        val result = Pair(name, image)
+        synchronized(playerCardCache) { playerCardCache = playerCardCache + (cardId to result) }
+        return result
+    }
+
+    // ------------------------------------------------------------------
+    // 경쟁전 전적
+    // ------------------------------------------------------------------
+
+    /**
+     * GET https://pd.{shard}.a.pvp.net/mmr/v1/players/{puuid}/competitiveupdates?startIndex=0&endIndex=15&queue=competitive
+     * 최근 경쟁전 경기별 맵·일시·티어·RR 변동을 돌려준다.
+     */
+    fun fetchCompetitiveHistory(session: RiotSession): List<CompetitiveMatch> {
+        val json = try {
+            fetchCompetitiveUpdates(session, endIndex = 15)
+        } catch (e: RiotApiException) {
+            // 서버가 endIndex 15를 거절하는 경우를 대비해 10으로 한 번 더 시도한다.
+            fetchCompetitiveUpdates(session, endIndex = 10)
+        }
+        val matches = json.optJSONArray("Matches") ?: return emptyList()
+
+        val maps = runCatching { fetchMapCatalog() }.getOrDefault(emptyMap())
+        val tiers = runCatching { fetchTierCatalog() }.getOrDefault(emptyMap())
+
+        val result = ArrayList<CompetitiveMatch>(matches.length())
+        for (i in 0 until matches.length()) {
+            val match = matches.optJSONObject(i) ?: continue
+            val mapId = match.optString("MapID").trim().lowercase()
+            val mapName = maps[mapId]
+                ?: maps[mapId.substringAfterLast('/')]
+                ?: "알 수 없는 맵"
+
+            val tierAfter = match.optInt("TierAfterUpdate", 0)
+            val tierBefore = match.optInt("TierBeforeUpdate", 0)
+            val tier = tiers[tierAfter]
+
+            result.add(
+                CompetitiveMatch(
+                    matchId = match.optString("MatchID"),
+                    mapName = mapName,
+                    startTimeMillis = match.optLong("MatchStartTime", 0L),
+                    tierAfter = tierAfter,
+                    tierBefore = tierBefore,
+                    tierName = tier?.name ?: if (tierAfter == 0) "랭크 없음" else "티어 $tierAfter",
+                    tierIconUrl = tier?.iconUrl.orEmpty(),
+                    rrAfter = match.optInt("RankedRatingAfterUpdate", 0),
+                    rrEarned = match.optInt("RankedRatingEarned", 0),
+                    movementLabel = resolveMovement(match.optString("CompetitiveMovement", ""), tierBefore, tierAfter)
+                )
+            )
+        }
+        return result
+    }
+
+    private fun fetchCompetitiveUpdates(session: RiotSession, endIndex: Int): JSONObject {
+        val account = session.account
+        val url = "https://pd.${account.shard}.a.pvp.net/mmr/v1/players/${account.puuid}" +
+            "/competitiveupdates?startIndex=0&endIndex=$endIndex&queue=competitive"
+        val request = Request.Builder()
+            .url(url)
+            .headers(riotHeaders(session.accessToken, session.entitlementsToken, session.clientVersion))
+            .get()
+            .build()
+        return execute(request, "경쟁전 전적 조회")
+    }
+
+    private fun resolveMovement(raw: String, tierBefore: Int, tierAfter: Int): String {
+        val upper = raw.uppercase(Locale.US)
+        return when {
+            upper.contains("PROMOT") -> "승급"
+            upper.contains("DEMOT") -> "강등"
+            tierAfter > tierBefore -> "승급"
+            tierAfter < tierBefore && tierBefore > 0 && tierAfter > 0 -> "강등"
+            else -> "유지"
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 카탈로그 (valorant-api.com)
+    // ------------------------------------------------------------------
+
+    /** GET https://valorant-api.com/v1/weapons?language=ko-KR → 무기·스킨·레벨·변형 매핑 */
+    private fun fetchWeaponCatalog(): WeaponCatalog {
+        weaponCatalogCache?.let { return it }
+
+        val request = Request.Builder()
+            .url("https://valorant-api.com/v1/weapons?language=ko-KR")
+            .get()
+            .header("Accept", JSON)
+            .header("User-Agent", DESKTOP_USER_AGENT)
+            .build()
+        val json = execute(request, "무기·스킨 카탈로그 조회")
+        val data = json.optJSONArray("data")
+            ?: throw RiotApiException("무기 카탈로그 응답에 data가 없습니다.")
+
+        val byLevel = HashMap<String, SkinCatalogEntry>()
+        val bySkin = HashMap<String, SkinCatalogEntry>()
+        val byChroma = HashMap<String, ChromaCatalogEntry>()
+        val weaponNames = HashMap<String, String>()
+
+        for (i in 0 until data.length()) {
+            val weapon = data.optJSONObject(i) ?: continue
+            val weaponId = weapon.optString("uuid").trim().lowercase()
+            val weaponName = cleanText(weapon.optString("displayName")).ifBlank { "알 수 없는 무기" }
+            if (weaponId.isNotBlank()) weaponNames[weaponId] = weaponName
+
+            val skins = weapon.optJSONArray("skins") ?: continue
+            for (j in 0 until skins.length()) {
+                val skin = skins.optJSONObject(j) ?: continue
+                val skinId = skin.optString("uuid").trim().lowercase()
+                val skinName = cleanText(skin.optString("displayName")).ifBlank { "알 수 없는 스킨" }
+                var icon = cleanIconUrl(skin.optString("displayIcon"))
+
+                val levelIds = ArrayList<String>()
+                val levels = skin.optJSONArray("levels")
+                if (levels != null) {
+                    for (k in 0 until levels.length()) {
+                        val level = levels.optJSONObject(k) ?: continue
+                        val levelId = level.optString("uuid").trim().lowercase()
+                        if (levelId.isNotBlank()) levelIds.add(levelId)
+                        if (icon.isEmpty()) icon = cleanIconUrl(level.optString("displayIcon"))
+                    }
+                }
+
+                val chromas = skin.optJSONArray("chromas")
+                val chromaEntries = ArrayList<Pair<String, ChromaCatalogEntry>>()
+                if (chromas != null) {
+                    for (k in 0 until chromas.length()) {
+                        val chroma = chromas.optJSONObject(k) ?: continue
+                        val chromaId = chroma.optString("uuid").trim().lowercase()
+                        val chromaName = cleanText(chroma.optString("displayName"))
+                        var chromaIcon = cleanIconUrl(chroma.optString("displayIcon"))
+                        if (chromaIcon.isEmpty()) chromaIcon = cleanIconUrl(chroma.optString("fullRender"))
+                        if (icon.isEmpty()) icon = chromaIcon
+                        if (chromaId.isNotBlank()) {
+                            chromaEntries.add(chromaId to ChromaCatalogEntry(skinId, chromaName, chromaIcon))
+                        }
+                    }
+                }
+
+                val entry = SkinCatalogEntry(skinId, weaponId, weaponName, skinName, icon)
+                if (skinId.isNotBlank()) bySkin[skinId] = entry
+                for (levelId in levelIds) byLevel[levelId] = entry
+                for ((chromaId, chromaEntry) in chromaEntries) {
+                    val finalEntry = if (chromaEntry.iconUrl.isEmpty() && icon.isNotEmpty()) {
+                        chromaEntry.copy(iconUrl = icon)
+                    } else {
+                        chromaEntry
+                    }
+                    byChroma[chromaId] = finalEntry
+                }
+            }
+        }
+
+        val catalog = WeaponCatalog(byLevel, bySkin, byChroma, weaponNames)
+        weaponCatalogCache = catalog
+        return catalog
+    }
+
+    /** GET https://valorant-api.com/v1/maps?language=ko-KR → UUID/맵 경로별 한국어 맵 이름 */
+    private fun fetchMapCatalog(): Map<String, String> {
+        mapCatalogCache?.let { return it }
+
+        val request = Request.Builder()
+            .url("https://valorant-api.com/v1/maps?language=ko-KR")
+            .get()
+            .header("Accept", JSON)
+            .header("User-Agent", DESKTOP_USER_AGENT)
+            .build()
+        val json = execute(request, "맵 목록 조회")
+        val data = json.optJSONArray("data") ?: return emptyMap()
+
+        val catalog = HashMap<String, String>()
+        for (i in 0 until data.length()) {
+            val map = data.optJSONObject(i) ?: continue
+            val name = cleanText(map.optString("displayName"))
+            if (name.isBlank()) continue
+            val uuid = map.optString("uuid").trim().lowercase()
+            val mapUrl = map.optString("mapUrl").trim().lowercase()
+            val assetPath = map.optString("assetPath").trim().lowercase()
+            val keys = listOf(
+                uuid,
+                mapUrl,
+                mapUrl.substringAfterLast('/'),
+                assetPath,
+                assetPath.substringAfterLast('/')
+            )
+            for (key in keys) {
+                if (key.isNotBlank()) catalog[key] = name
+            }
+        }
+        mapCatalogCache = catalog
+        return catalog
+    }
+
+    /** GET https://valorant-api.com/v1/competitivetiers?language=ko-KR → 최신 에피소드의 티어 번호별 이름/아이콘 */
+    private fun fetchTierCatalog(): Map<Int, TierInfo> {
+        tierCatalogCache?.let { return it }
+
+        val request = Request.Builder()
+            .url("https://valorant-api.com/v1/competitivetiers?language=ko-KR")
+            .get()
+            .header("Accept", JSON)
+            .header("User-Agent", DESKTOP_USER_AGENT)
+            .build()
+        val json = execute(request, "경쟁전 티어 목록 조회")
+        val data = json.optJSONArray("data") ?: return emptyMap()
+        if (data.length() == 0) return emptyMap()
+        val latest = data.optJSONObject(data.length() - 1) ?: return emptyMap()
+        val tiers = latest.optJSONArray("tiers") ?: return emptyMap()
+
+        val catalog = HashMap<Int, TierInfo>()
+        for (i in 0 until tiers.length()) {
+            val tier = tiers.optJSONObject(i) ?: continue
+            val tierNumber = tier.optInt("tier", -1)
+            if (tierNumber < 0) continue
+            val name = cleanText(tier.optString("tierName")).ifBlank { "티어 $tierNumber" }
+            var icon = cleanIconUrl(tier.optString("largeIcon"))
+            if (icon.isEmpty()) icon = cleanIconUrl(tier.optString("smallIcon"))
+            catalog[tierNumber] = TierInfo(name, icon)
+        }
+        tierCatalogCache = catalog
+        return catalog
+    }
+
+    private fun cleanText(raw: String?): String =
+        raw?.replace('\r', ' ')?.replace('\n', ' ')?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
 
     // ------------------------------------------------------------------
     // 내부 도우미

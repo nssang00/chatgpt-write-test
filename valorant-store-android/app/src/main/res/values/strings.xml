@@ -2,24 +2,83 @@
 <resources>
     <string name="app_name">발로란트 상점</string>
 
-    <string name="title_store">발로란트 일일 상점</string>
-    <string name="status_idle">라이엇 계정으로 로그인하면 오늘의 상점을 불러옵니다.</string>
+    <string name="title_store">발로란트 상점</string>
+    <string name="status_idle">라이엇 계정으로 로그인하면 상점·보유 스킨·장착 장비·경쟁전 전적을 불러옵니다.</string>
     <string name="btn_login">라이엇 로그인</string>
+    <string name="btn_logging_in">로그인 중...</string>
+    <string name="btn_relogin">다시 로그인</string>
+    <string name="btn_refresh">새로고침</string>
     <string name="btn_loading">불러오는 중...</string>
 
+    <string name="tab_store">오늘의 상점</string>
+    <string name="tab_owned">보유 스킨</string>
+    <string name="tab_loadout">장착 장비</string>
+    <string name="tab_comp">경쟁전 전적</string>
+
     <string name="account_placeholder">계정: -</string>
+    <string name="account_format">계정: %1$s</string>
     <string name="vp_placeholder">VP: -</string>
     <string name="rp_placeholder">RP: -</string>
+    <string name="vp_format">VP: %1$s</string>
+    <string name="rp_format">RP: %1$s</string>
     <string name="reset_placeholder">초기화까지: -</string>
+    <string name="reset_unknown">초기화까지: 정보 없음</string>
+    <string name="reset_soon">초기화까지: 곧 초기화</string>
+    <string name="reset_format">초기화까지: %1$s</string>
+
+    <string name="status_logging_in">라이엇 계정으로 로그인하는 중...</string>
+    <string name="status_login_failed">로그인 준비에 실패했습니다. 아래 오류 메시지를 확인해 주세요.</string>
+    <string name="status_login_cancelled">로그인이 취소되었습니다.</string>
+    <string name="status_connected">%1$s 서버 (%2$s) · 로그인됨</string>
+    <string name="status_need_login">라이엇 계정으로 로그인한 뒤 확인할 수 있습니다.</string>
+    <string name="status_load_failed">조회에 실패했습니다. 아래 오류 메시지를 확인해 주세요.</string>
+    <string name="status_loading_store">상점 정보를 불러오는 중...</string>
+    <string name="status_store_loaded">%1$s 서버 (%2$s) · 오늘의 상점을 불러왔습니다.</string>
+    <string name="status_loading_owned">보유 스킨을 불러오는 중...</string>
+    <string name="status_loading_loadout">장착 장비를 불러오는 중...</string>
+    <string name="status_loading_comp">경쟁전 전적을 불러오는 중...</string>
+    <string name="status_store_logged_out">로그인하면 오늘의 상점을 불러옵니다.</string>
+    <string name="status_owned_logged_out">로그인하면 보유 스킨을 불러옵니다.</string>
+    <string name="status_loadout_logged_out">로그인하면 장착 장비를 불러옵니다.</string>
+    <string name="status_comp_logged_out">로그인하면 경쟁전 전적을 불러옵니다.</string>
+
+    <string name="error_login_prefix">로그인 실패: %1$s</string>
+    <string name="error_store_prefix">상점 조회 실패: %1$s</string>
+    <string name="error_wallet_prefix">상점은 불러왔지만 지갑 잔액 조회에 실패했습니다: %1$s</string>
+    <string name="error_owned_prefix">보유 스킨 조회 실패: %1$s</string>
+    <string name="error_loadout_prefix">장착 장비 조회 실패: %1$s</string>
+    <string name="error_comp_prefix">경쟁전 전적 조회 실패: %1$s</string>
 
     <string name="title_offers">오늘의 상점</string>
     <string name="offers_empty">오늘의 상점 정보가 없습니다.</string>
-    <string name="offer_row_format">%1$d. %2$s — %3$s VP</string>
     <string name="offer_index_format">%1$02d</string>
     <string name="offer_price_format">%1$s VP</string>
     <string name="offer_icon_desc">%1$s 스킨 이미지</string>
     <string name="offer_icon_placeholder_desc">스킨 이미지 없음</string>
 
-    <string name="login_hint">라이엇 계정으로 로그인하세요. 완료되면 자동으로 상점을 불러옵니다.</string>
+    <string name="title_owned">보유 스킨</string>
+    <string name="owned_count_format">보유 스킨 %1$d종</string>
+    <string name="owned_count_filtered_format">검색 결과 %1$d종 / 전체 %2$d종</string>
+    <string name="owned_search_hint">스킨·무기 검색</string>
+    <string name="owned_empty">보유한 스킨 정보가 없습니다.</string>
+    <string name="owned_search_empty">검색 결과가 없습니다.</string>
+
+    <string name="title_loadout">장착 장비</string>
+    <string name="loadout_empty">장착 장비 정보가 없습니다.</string>
+    <string name="player_card_unknown">플레이어 카드</string>
+    <string name="account_level_format">계정 레벨 %1$d</string>
+    <string name="loadout_charm_label">참(Charm) 장착</string>
+
+    <string name="title_comp">경쟁전 전적</string>
+    <string name="comp_empty">최근 경쟁전 경기 기록이 없습니다.</string>
+    <string name="comp_summary_format">최근 %1$d경기 · 현재 %2$s · RR %3$s</string>
+    <string name="comp_rr_format">RR %1$s</string>
+    <string name="comp_earned_plus">+%1$d RR</string>
+    <string name="comp_earned_minus">%1$d RR</string>
+    <string name="comp_earned_zero">0 RR</string>
+    <string name="movement_promoted">승급</string>
+    <string name="movement_demoted">강등</string>
+
+    <string name="login_hint">라이엇 계정으로 로그인하세요. 완료되면 자동으로 정보를 불러옵니다.</string>
     <string name="btn_close">닫기</string>
 </resources>
