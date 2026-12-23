@@ -10,10 +10,10 @@
     <string name="btn_refresh">새로고침</string>
     <string name="btn_loading">불러오는 중...</string>
 
-    <string name="tab_store">오늘의 상점</string>
-    <string name="tab_owned">보유 스킨</string>
-    <string name="tab_loadout">장착 장비</string>
-    <string name="tab_comp">전적 정보</string>
+    <string name="tab_store">상점</string>
+    <string name="tab_owned">보유</string>
+    <string name="tab_loadout">장착</string>
+    <string name="tab_comp">전적</string>
 
     <string name="account_placeholder">계정: -</string>
     <string name="account_format">계정: %1$s</string>
@@ -49,7 +49,7 @@
     <string name="error_loadout_prefix">장착 장비 조회 실패: %1$s</string>
     <string name="error_comp_prefix">전적 조회 실패: %1$s</string>
 
-    <string name="title_offers">오늘의 상점</string>
+    <string name="title_offers">상점</string>
     <string name="offers_empty">오늘의 상점 정보가 없습니다.</string>
     <string name="offer_index_format">%1$02d</string>
     <string name="offer_price_format">%1$s VP</string>
@@ -94,3 +94,4 @@
     <string name="login_hint">라이엇 계정으로 로그인하세요. 완료되면 자동으로 정보를 불러옵니다.</string>
     <string name="btn_close">닫기</string>
 </resources>
+

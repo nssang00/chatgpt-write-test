@@ -14,7 +14,13 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ListView
+import android.widget.GridView
+import android.widget.Toast
+import android.webkit.CookieManager
+import androidx.appcompat.app.AlertDialog
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
@@ -69,7 +75,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvOwnedStatus: TextView
     private lateinit var tvOwnedError: TextView
     private lateinit var tvOwnedEmpty: TextView
-    private lateinit var lvOwnedSkins: ListView
+    private lateinit var lvOwnedSkins: GridView
 
     // 장착 장비 탭
     private lateinit var scrollLoadout: ScrollView
@@ -107,6 +113,8 @@ class MainActivity : AppCompatActivity() {
     private var ownedSkins: List<OwnedSkin>? = null
     private var loadoutInfo: LoadoutInfo? = null
     private var matchHistory: MatchHistory? = null
+    private val matchCache = mutableMapOf<Boolean, MatchHistory>()
+    private var extrasJob: Job? = null
     private var matchFilterCompetitive = false
     private var compRequestSeq = 0
     private var ownedAdapter: OwnedSkinAdapter? = null
@@ -189,7 +197,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupListeners() {
-        btnLogin.setOnClickListener { openRiotLogin() }
+        btnLogin.setOnClickListener { if (session == null) openRiotLogin() else accountMenu() }
+        findViewById<View>(R.id.tabCatalog).setOnClickListener {
+            startActivity(Intent(this, CatalogActivity::class.java).putExtra("scope", accountKey()))
+        }
+        findViewById<View>(R.id.btnExtras).setOnClickListener { showExtras() }
+        findViewById<View>(R.id.btnBudget).setOnClickListener { budgetDialog() }
+        findViewById<View>(R.id.btnHistory).setOnClickListener { historyDialog() }
+        findViewById<View>(R.id.btnCosmetics).setOnClickListener { cosmeticsDialog() }
+        findViewById<View>(R.id.btnAnalyze).setOnClickListener { analyzeDialog() }
         tabViews.forEachIndexed { index, tab ->
             tab.setOnClickListener { selectTab(index) }
         }
@@ -273,6 +289,8 @@ class MainActivity : AppCompatActivity() {
         ownedSkins = null
         loadoutInfo = null
         matchHistory = null
+        matchCache.clear()
+        extrasJob?.cancel()
         matchFilterCompetitive = false
         compRequestSeq++
         ownedAdapter = null
@@ -336,12 +354,6 @@ class MainActivity : AppCompatActivity() {
             tab.setBackgroundResource(if (selected) R.drawable.bg_tab_selected else R.drawable.bg_tab_unselected)
         }
 
-        when (index) {
-            TAB_STORE -> scrollStore.scrollTo(0, 0)
-            TAB_LOADOUT -> scrollLoadout.scrollTo(0, 0)
-            TAB_COMP -> scrollComp.scrollTo(0, 0)
-        }
-
         if (!loginInProgress) ensureTabDataLoaded(index)
     }
 
@@ -377,10 +389,12 @@ class MainActivity : AppCompatActivity() {
         hideError(tvStoreError)
         tvStoreStatus.visibility = View.VISIBLE
         tvStoreStatus.text = getString(R.string.status_loading_store)
-        offersContainer.removeAllViews()
-        tvEmptyOffers.visibility = View.GONE
-        countdownJob?.cancel()
-        tvReset.text = getString(R.string.reset_placeholder)
+        if (storeSummary == null) {
+            offersContainer.removeAllViews()
+            tvEmptyOffers.visibility = View.GONE
+            countdownJob?.cancel()
+            tvReset.text = getString(R.string.reset_placeholder)
+        }
 
         val generation = sessionGeneration
         tabJobs[TAB_STORE] = mainScope.launch {
@@ -389,6 +403,7 @@ class MainActivity : AppCompatActivity() {
                 if (generation != sessionGeneration) return@launch
                 storeSummary = summary
                 bindStore(summary)
+                runCatching { saveHistory(summary) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -422,7 +437,12 @@ class MainActivity : AppCompatActivity() {
         } else {
             tvEmptyOffers.visibility = View.GONE
             val inflater = LayoutInflater.from(this)
+            var pair = LinearLayout(this)
             summary.offers.forEachIndexed { index, offer ->
+                if (index % 2 == 0) {
+                    pair = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    offersContainer.addView(pair)
+                }
                 val row = inflater.inflate(R.layout.item_offer, offersContainer, false)
                 val indexView = row.findViewById<TextView>(R.id.tvOfferIndex)
                 val nameView = row.findViewById<TextView>(R.id.tvOfferName)
@@ -434,7 +454,14 @@ class MainActivity : AppCompatActivity() {
                 priceView.text = getString(R.string.offer_price_format, formatNumber(offer.vp))
 
                 loadSkinIcon(iconView, offer.iconUrl, offer.name)
-                offersContainer.addView(row)
+                pair.addView(row, LinearLayout.LayoutParams(0, -1, 1f).apply {
+                    setMargins(dp(3), dp(5), dp(3), dp(5))
+                })
+                row.setOnClickListener {
+                    AlertDialog.Builder(this).setTitle(offer.name)
+                        .setMessage("${formatNumber(offer.vp)} VP" + (summary.vp?.let { "\n부족 VP: ${formatNumber((offer.vp - it).coerceAtLeast(0))}" } ?: ""))
+                        .setPositiveButton("닫기", null).show()
+                }
             }
         }
 
@@ -686,8 +713,11 @@ class MainActivity : AppCompatActivity() {
         tabJobs[TAB_COMP]?.cancel()
         tabJobs.remove(TAB_COMP)
         loadingTabs.remove(TAB_COMP)
-        matchHistory = null
-        loadMatchHistory(activeSession, force = true)
+        compRequestSeq++
+        matchHistory = matchCache[competitive]
+        val cached = matchHistory
+        if (cached != null) { bindMatchHistory(cached); updateRefreshButtons() }
+        else loadMatchHistory(activeSession, force = true)
     }
 
     private fun updateMatchFilterStyles() {
@@ -714,9 +744,11 @@ class MainActivity : AppCompatActivity() {
         hideError(tvCompError)
         tvCompStatus.visibility = View.VISIBLE
         tvCompStatus.text = getString(R.string.status_loading_comp)
-        tvCompSummary.visibility = View.GONE
-        tvCompEmpty.visibility = View.GONE
-        compContainer.removeAllViews()
+        if (matchHistory == null) {
+            tvCompSummary.visibility = View.GONE
+            tvCompEmpty.visibility = View.GONE
+            compContainer.removeAllViews()
+        }
 
         val generation = sessionGeneration
         tabJobs[TAB_COMP] = mainScope.launch {
@@ -726,6 +758,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (generation != sessionGeneration || seq != compRequestSeq) return@launch
                 matchHistory = history
+                matchCache[competitiveOnly] = history
                 bindMatchHistory(history)
             } catch (e: CancellationException) {
                 throw e
@@ -987,6 +1020,175 @@ class MainActivity : AppCompatActivity() {
                 else -> R.string.btn_login
             }
         )
+        if (!loginInProgress && session != null) btnLogin.text = "계정"
+    }
+
+    private fun dp(n: Int) = (resources.displayMetrics.density * n).toInt()
+    private fun accountKey(): String = session?.account?.puuid?.let {
+        MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { b -> "%02x".format(b.toInt() and 255) }
+    } ?: "guest"
+    private fun historyPrefs() = getSharedPreferences("shop_" + accountKey(), MODE_PRIVATE)
+    private fun note(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    private fun accountMenu() {
+        AlertDialog.Builder(this).setTitle(session?.account?.displayName ?: "계정")
+            .setItems(arrayOf("다른 계정으로 로그인", "로컬 상점 기록 삭제", "로그아웃")) { _, choice ->
+                when (choice) {
+                    0 -> signOut { openRiotLogin() }
+                    1 -> historyPrefs().edit().clear().apply().also { note("기록 삭제됨") }
+                    2 -> signOut {}
+                }
+            }.setNegativeButton("닫기", null).show()
+    }
+    private fun signOut(done: () -> Unit) {
+        session = null
+        resetTabData()
+        tvAccount.text = getString(R.string.account_placeholder)
+        tvStatus.text = getString(R.string.status_idle)
+        tvStoreStatus.text = getString(R.string.status_store_logged_out)
+        tvOwnedStatus.text = getString(R.string.status_owned_logged_out)
+        tvLoadoutStatus.text = getString(R.string.status_loadout_logged_out)
+        tvCompStatus.text = getString(R.string.status_comp_logged_out)
+        hideError(tvGlobalError)
+        loginInProgress = true; updateRefreshButtons()
+        CookieManager.getInstance().removeAllCookies {
+            CookieManager.getInstance().flush()
+            loginInProgress = false; updateRefreshButtons()
+            if (!isFinishing && !isDestroyed) done()
+        }
+    }
+    private fun saveHistory(summary: StoreSummary) {
+        if (summary.offers.isEmpty()) return
+        val prefs = historyPrefs()
+        val old = runCatching { JSONArray(prefs.getString("snapshots", "[]")) }.getOrDefault(JSONArray())
+        val signature = summary.offers.map { it.itemId }.sorted().joinToString(",") +
+            ":" + ((System.currentTimeMillis() / 1000 + summary.resetSeconds + 300) / 600)
+        if (old.optJSONObject(0)?.optString("signature") == signature) return
+        val current = JSONObject().put("signature", signature).put("time", System.currentTimeMillis())
+            .put("items", JSONArray(summary.offers.map { "${it.name} · ${formatNumber(it.vp)} VP" }))
+        val result = JSONArray().put(current)
+        for (i in 0 until minOf(old.length(), 29)) result.put(old.get(i))
+        prefs.edit().putString("snapshots", result.toString()).apply()
+    }
+    private fun historyDialog() {
+        if (session == null) { note("먼저 로그인하세요."); return }
+        val list = runCatching { JSONArray(historyPrefs().getString("snapshots", "[]")) }.getOrDefault(JSONArray())
+        val entries = (0 until list.length()).mapNotNull { list.optJSONObject(it) }.map { entry ->
+            val items = entry.optJSONArray("items") ?: JSONArray()
+            formatMatchDate(entry.optLong("time")) + "\n" + (0 until items.length()).joinToString("\n") { items.optString(it) }
+        }
+        AlertDialog.Builder(this).setTitle("최근 상점 기록 (이 기기)")
+            .setItems(entries.ifEmpty { listOf("아직 조회 기록이 없습니다.") }.toTypedArray(), null)
+            .setPositiveButton("닫기", null).show()
+    }
+    private fun budgetDialog() {
+        val fields = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(8)) }
+        fun number(hintText: String, value: Int?) = EditText(this).apply {
+            hint = hintText; inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            value?.let { setText(it.toString()) }; fields.addView(this)
+        }
+        val balance = number("현재 VP", storeSummary?.vp)
+        val target = number("목표 VP", null)
+        val result = TextView(this).apply { fields.addView(this) }
+        val dialog = AlertDialog.Builder(this).setTitle("VP 예산 계산").setView(fields)
+            .setPositiveButton("계산", null).setNegativeButton("닫기", null).create()
+        dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val b = balance.text.toString().toLongOrNull()
+            val t = target.text.toString().toLongOrNull()
+            result.text = if (b == null || t == null || b < 0 || t < 0) "숫자를 입력하세요." else "부족 VP: ${(t-b).coerceAtLeast(0)}"
+        } }; dialog.show()
+    }
+    private fun resultDialog(title: String, lines: List<Pair<String, String>>) {
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
+        lines.forEach { (label, image) ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
+            if (image.isNotBlank()) row.addView(ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; load(image); contentDescription = label }, LinearLayout.LayoutParams(dp(78), dp(65)))
+            row.addView(TextView(this).apply { text = label; textSize = 14f; setPadding(dp(6),0,0,0) }, LinearLayout.LayoutParams(0, -2, 1f))
+            body.addView(row)
+        }
+        AlertDialog.Builder(this).setTitle(title).setView(ScrollView(this).apply { addView(body) }).setPositiveButton("닫기", null).show()
+    }
+    private fun metadata(category: String): Map<String, CatalogItem> {
+        val cat = if (category == "크로마") "스킨" else category
+        if (cat !in PublicCatalog.categories) return emptyMap()
+        val result = mutableMapOf<String, CatalogItem>()
+        PublicCatalog.load(cat).forEach { item ->
+            (listOf(item.id) + item.levelIds).forEach { result[it.lowercase()] = item }
+            item.variants.forEach { v -> if (v.id.isNotBlank()) result[v.id.lowercase()] = item.copy(name = v.name, image = v.image.ifBlank { item.image }) }
+        }
+        return result
+    }
+    private fun showExtras() {
+        val summary = storeSummary ?: run { note("상점을 먼저 조회하세요."); return }
+        if (summary.extras.isEmpty()) { note("추가 상점 응답을 확인할 수 없습니다."); return }
+        val generation = sessionGeneration
+        AlertDialog.Builder(this).setTitle("추가 상점").setItems(summary.extras.map { it.title }.toTypedArray()) { _, idx ->
+            val section = summary.extras[idx]
+            if (!section.included || section.offers.isEmpty()) {
+                resultDialog(section.title, listOf("현재 서버에서 제공된 상품이 없습니다." to "")); return@setItems
+            }
+            extrasJob?.cancel()
+            note("상품 정보를 불러오는 중…")
+            extrasJob = mainScope.launch {
+                val lines = withContext(Dispatchers.IO) {
+                    val catalogs = section.offers.map { it.category }.distinct().associateWith { runCatching { metadata(it) }.getOrDefault(emptyMap()) }
+                    section.offers.map { offer ->
+                        val item = catalogs[offer.category]?.get(offer.id.lowercase())
+                        val name = item?.name ?: offer.id
+                        (name + "\n" + offer.cost + (offer.discount?.let { " · 할인 $it%" } ?: "")) to item?.image.orEmpty()
+                    }
+                }
+                if (generation == sessionGeneration) resultDialog(section.title, listOfNotNull(section.remaining?.let { "조회 시점 남은 시간: ${formatDuration(it)}" to "" }) + lines)
+            }
+        }.setNegativeButton("닫기", null).show()
+    }
+    private fun cosmeticsDialog() {
+        val active = session ?: run { note("먼저 로그인하세요."); return }
+        val categories = OwnedCategory.entries.filter { it != OwnedCategory.SKIN }
+        val generation = sessionGeneration
+        AlertDialog.Builder(this).setTitle("보유 아이템").setItems(categories.map { it.label }.toTypedArray()) { _, index ->
+            val cat = categories[index]
+            extrasJob?.cancel(); note("보유 ${cat.label} 조회 중…")
+            extrasJob = mainScope.launch {
+                try {
+                    val lines = withContext(Dispatchers.IO) {
+                        val ids = RiotStoreApi.fetchOwnedCosmetics(active, cat)
+                        val lookup = runCatching { metadata(cat.catalog) }.getOrDefault(emptyMap())
+                        ids.map { id -> lookup[id.lowercase()]?.let { it.name to it.image } ?: (id to "") }.distinct().sortedBy { it.first }
+                    }
+                    if (generation == sessionGeneration) resultDialog("보유 ${cat.label} · ${lines.size}개", lines.ifEmpty { listOf("보유 항목 없음" to "") })
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { if (generation == sessionGeneration) resultDialog("조회 실패", listOf((e.message ?: "서버 응답 오류") to "")) }
+            }
+        }.setNegativeButton("닫기", null).show()
+    }
+    private fun analyzeDialog() {
+        val history = matchHistory ?: run { note("전적을 먼저 조회하세요."); return }
+        val matches = history.matches
+        fun stats(group: List<MatchRecord>): String {
+            val wins = group.count { it.result == MatchResult.WIN }
+            val decided = group.count { it.result == MatchResult.WIN || it.result == MatchResult.LOSS }
+            val kd = group.filter { it.kills != null && it.deaths != null }
+            val deaths = kd.sumOf { it.deaths ?: 0 }
+            val acs = group.mapNotNull { it.acs }
+            return "${group.size}경기 · 승률 " + (if (decided > 0) "${wins * 100 / decided}%" else "-") +
+                " · K/D " + (if (deaths > 0) String.format(Locale.US, "%.2f", kd.sumOf { it.kills ?: 0 }.toDouble()/deaths) else "-") +
+                " · ACS " + (if (acs.isNotEmpty()) acs.average().toInt().toString() else "-")
+        }
+        val lines = mutableListOf("최근 조회 ${matches.size}경기 (상세 데이터가 없는 경기는 일부 지표 제외)\n${stats(matches)}" to "")
+        val rr = matches.filter { it.isCompetitive && it.rrEarned != null }.sortedBy { it.startTimeMillis }
+        if (rr.isNotEmpty()) {
+            lines.add(("RR 변화 (오래된 경기 → 최근 경기)\n" + rr.joinToString("\n") { m ->
+                val delta = m.rrEarned ?: 0
+                "${formatMatchDate(m.startTimeMillis)}  ${if (delta >= 0) "+" else ""}$delta  ${if (delta < 0) "−" else "+"}" + "▰".repeat((kotlin.math.abs(delta.toLong()) / 5).toInt().coerceIn(0, 12))
+            } + "\n합계: ${rr.sumOf { it.rrEarned ?: 0 }} RR") to "")
+        }
+        lines.add("요원별" to "")
+        matches.filter { it.agentName.isNotBlank() && it.hasDetail }.groupBy { it.agentName }.toList().sortedByDescending { it.second.size }
+            .forEach { (name, group) -> lines.add("$name\n${stats(group)}" to group.first().agentIconUrl) }
+        lines.add("맵별" to "")
+        matches.filter { it.mapName.isNotBlank() }.groupBy { it.mapName }.toList().sortedByDescending { it.second.size }
+            .forEach { (name, group) -> lines.add("$name\n${stats(group)}" to "") }
+        resultDialog("전적 분석 · " + if (history.competitiveOnly) "경쟁전" else "전체", lines)
     }
 
     private fun showError(view: TextView, message: String) {
@@ -1014,8 +1216,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         countdownJob?.cancel()
+        extrasJob?.cancel()
         tabJobs.values.forEach { it.cancel() }
         mainScope.cancel()
         super.onDestroy()
     }
 }
+

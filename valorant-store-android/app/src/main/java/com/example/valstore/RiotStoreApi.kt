@@ -58,7 +58,8 @@ data class StoreSummary(
     val rp: Int?,
     val resetSeconds: Long,
     val offers: List<DailyOffer>,
-    val walletError: String? = null
+    val walletError: String? = null,
+    val extras: List<ExtraSection> = emptyList()
 )
 
 /** 로그인 직후 한 번 만들어 여러 탭(상점·보유 스킨·장착 장비·전적 정보)이 재사용하는 세션. */
@@ -474,7 +475,8 @@ object RiotStoreApi {
             rp = wallet?.rp,
             resetSeconds = resetSeconds,
             offers = offers,
-            walletError = walletError
+            walletError = walletError,
+            extras = runCatching { StoreExtras.parse(storefront) }.getOrDefault(emptyList())
         )
     }
 
@@ -551,6 +553,28 @@ object RiotStoreApi {
             if (id.isNotEmpty()) ids.add(id)
         }
         return ids
+    }
+
+    /** Additional self-account inventory; existing skin request is unchanged. */
+    fun fetchOwnedCosmetics(session: RiotSession, category: OwnedCategory): List<String> {
+        val account = session.account
+        val request = Request.Builder()
+            .url("https://pd.${account.shard}.a.pvp.net/store/v1/entitlements/${account.puuid}/${category.type}")
+            .headers(riotHeaders(session.accessToken, session.entitlementsToken, session.clientVersion))
+            .get().build()
+        val json = execute(request, "보유 ${category.label} 조회")
+        val arrays = mutableListOf<org.json.JSONArray>()
+        json.optJSONArray("Entitlements")?.let { arrays.add(it) }
+        json.optJSONArray("EntitlementsByTypes")?.let { groups ->
+            for (i in 0 until groups.length()) groups.optJSONObject(i)?.let { group ->
+                if (group.optString("ItemTypeID").equals(category.type, true))
+                    group.optJSONArray("Entitlements")?.let { arrays.add(it) }
+            }
+            if (groups.length() == 0) return emptyList()
+        }
+        if (arrays.isEmpty()) throw RiotApiException("보유 항목 응답 형식을 확인할 수 없습니다.")
+        return arrays.flatMap { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("ItemID") } }
+            .filter(String::isNotBlank).distinct()
     }
 
     // ------------------------------------------------------------------
@@ -1383,3 +1407,4 @@ object RiotStoreApi {
         return offers.take(4)
     }
 }
+

@@ -39,7 +39,7 @@ jobs:
           gradle-version: "8.9"
 
       - name: Build debug APK
-        run: gradle -p valorant-store-android --no-daemon --stacktrace assembleDebug
+        run: gradle -p valorant-store-android --no-daemon --stacktrace testDebugUnitTest assembleDebug
 
       - name: Show APK file
         run: ls -lh valorant-store-android/app/build/outputs/apk/debug/
@@ -47,7 +47,8 @@ jobs:
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: valorant-store-debug-apk
+          name: valorant-store-1-6-0-debug-apk
           path: valorant-store-android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
