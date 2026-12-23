@@ -19,7 +19,6 @@
             </intent-filter>
         </activity>
 
-        <activity android:name=".CatalogActivity" android:exported="false" />
         <activity
             android:name=".LoginWebViewActivity"
             android:exported="false" />
