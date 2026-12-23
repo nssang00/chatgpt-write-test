@@ -1,0 +1,53 @@
+name: WAN message architecture lab
+on:
+  push:
+    branches: ['test/wan-netem-lab']
+    paths:
+      - '.github/workflows/wan-message-lab.yml'
+      - 'tests/wan-lab/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [direct-reliable, direct-be, relay-reliable, relay-be, tcp, udp, quic-stream, quic-dgram]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install benchmark dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install --only-binary=:all: cyclonedds aioquic
+          mkdir -p results
+          .venv/bin/pip freeze | tee results/versions.txt
+          .venv/bin/python -m py_compile tests/wan-lab/*.py
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout key.pem -out cert.pem
+      - name: Run isolated message trial
+        run: |
+          sudo "$PWD/.venv/bin/python" tests/wan-lab/run.py "${{ matrix.mode }}"
+      - name: Summarize
+        if: always()
+        run: |
+          if [ -f results/summary.json ]; then
+            cat results/summary.json
+            printf '\n### %s\n\n\`\`\`json\n' "${{ matrix.mode }}" >> "$GITHUB_STEP_SUMMARY"
+            cat results/summary.json >> "$GITHUB_STEP_SUMMARY"
+            printf '\n\`\`\`\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          for x in results/*.log; do if [ -f "$x" ]; then echo "$x"; tail -40 "$x"; fi; done
+      - name: Upload trial diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: message-lab-${{ matrix.mode }}
+          path: results/
+          if-no-files-found: warn
+          retention-days: 14
