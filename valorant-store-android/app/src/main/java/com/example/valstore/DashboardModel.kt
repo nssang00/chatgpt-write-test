@@ -58,7 +58,7 @@ class DashboardModel(app: Application) : AndroidViewModel(app) {
     fun key(tab: DashboardTab = this.tab): String = if (tab == DashboardTab.MATCHES) "matches:$competitive" else tab.name
     fun select(tab: DashboardTab) { this.tab = tab; load() }
     fun selectCompetitive(value: Boolean) { competitive = value; load() }
-    fun setCatalogCategory(category: String) {
+    fun selectCatalogCategory(category: String) {
         if (category == catalogCategory) return
         jobs.remove(DashboardTab.CATALOG.name)?.cancel()
         loading.remove(DashboardTab.CATALOG.name)

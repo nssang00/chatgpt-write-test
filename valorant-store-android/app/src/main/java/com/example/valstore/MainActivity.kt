@@ -7,6 +7,7 @@ import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.SystemBarStyle
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.ViewModelProvider
 import androidx.compose.foundation.*
@@ -63,7 +64,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         model = ViewModelProvider(this)[DashboardModel::class.java]
-        enableEdgeToEdge()
+        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         setContent {
             MaterialTheme(colorScheme = palette) {
                 Dashboard(model) { loginLauncher.launch(Intent(this, LoginWebViewActivity::class.java)) }
@@ -451,7 +452,7 @@ private fun Dashboard(vm: DashboardModel, login: () -> Unit) {
             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), leadingIcon = { Icon(Icons.Default.Search, null) }, label = { Text("이름 검색") }, singleLine = true)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PublicCatalog.categories.keys.forEach { cat -> FilterChip(selected = cat == vm.catalogCategory, onClick = {
-                    weapon = "전체 무기"; tier = "전체 등급"; vm.setCatalogCategory(cat)
+                    weapon = "전체 무기"; tier = "전체 등급"; vm.selectCatalogCategory(cat)
                 }, label = { Text(cat) }) }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -533,9 +534,9 @@ internal fun duration(seconds: Long): String = String.format(Locale.US, "%02d:%0
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 500.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { month = month.minusMonths(1) }) { Icon(Icons.Default.KeyboardArrowLeft, "이전 달") }
+                        IconButton(onClick = { month = month.minusMonths(1); chosen = month.atDay(1) }) { Icon(Icons.Default.KeyboardArrowLeft, "이전 달") }
                         Text("${month.year}년 ${month.monthValue}월", Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.Bold)
-                        IconButton(onClick = { month = month.plusMonths(1) }) { Icon(Icons.Default.KeyboardArrowRight, "다음 달") }
+                        IconButton(onClick = { month = month.plusMonths(1); chosen = month.atDay(1) }) { Icon(Icons.Default.KeyboardArrowRight, "다음 달") }
                     }
                     Row(Modifier.fillMaxWidth()) {
                         listOf("일", "월", "화", "수", "목", "금", "토").forEach { day ->
