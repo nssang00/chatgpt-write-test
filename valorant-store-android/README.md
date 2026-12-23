@@ -1,11 +1,11 @@
 # 발로란트 상점 — Android 앱 (Kotlin)
 
-라이엇 계정으로 한 번 로그인해 **오늘의 일일 상점**, **보유 스킨**, **장착 장비**, **경쟁전 전적**을 탭으로 전환하며 볼 수 있는 안드로이드 앱입니다.
+라이엇 계정으로 한 번 로그인해 **오늘의 일일 상점**, **보유 스킨**, **장착 장비**, **전적 정보**를 탭으로 전환하며 볼 수 있는 안드로이드 앱입니다(버전 1.2.0).
 
 - **오늘의 상점**: 오늘의 일일 상점 4종(스킨 이미지 + 한국어 이름 + VP 가격), VP/RP 잔액, 초기화까지 남은 시간
 - **보유 스킨**: 보유 중인 스킨 전체를 무기별로 정렬해 이미지 + 한국어 이름 + 무기명으로 표시, 검색(스킨·무기명) 지원
 - **장착 장비**: 플레이어 카드(이름·이미지·계정 레벨)와 장착 중인 무기별 스킨·변형·참(Charm) 장착 여부
-- **경쟁전 전적**: 최근 경쟁전 경기의 맵, 일시, 티어 아이콘·이름, 경기 후 RR, 획득 RR(+/-), 승급/강등/유지 표시
+- **전적 정보**: 최근 12경기(또는 `경쟁전` 필터 시 최근 12경쟁전)를 요원 아이콘·요원명, 맵, 모드(경쟁전·일반전·신속플레이·데스매치·팀 데스매치·스파이크 돌격·에스컬레이션·복제·프리미어·사용자 설정 등), 승/패/무와 라운드 점수(`13 : 9`), 일시(`MM.dd HH:mm`), K/D/A, ACS로 보여 줍니다. 경쟁전 경기에는 티어 아이콘·이름, 경기 후 RR, 획득 RR(+/-), 승급/강등/유지까지 함께 표시합니다. 상단에 `전체 | 경쟁전` 필터와 `최근 N경기 · W승 L패 · 승률 P%` 요약이 있습니다.
 
 위 4개 탭은 로그인 세션(토큰·클라이언트 버전·Entitlements)을 공유하며, 각 탭은 처음 열 때 데이터를 불러오고 **새로고침** 버튼으로 다시 조회할 수 있습니다.
 
@@ -56,9 +56,9 @@ app/build/outputs/apk/debug/app-debug.apk
 3. 로그인이 완료되면 `playvalorant.com/opt_in` 주소로 넘어가는 순간을 앱이 감지해 WebView를 닫고, 자동으로:
    - 클라이언트 버전 조회 → Entitlements 토큰 발급 → 세션 생성 → 현재 탭 데이터 조회
    순서로 정보를 불러옵니다.
-4. 상단 탭에서 **오늘의 상점 | 보유 스킨 | 장착 장비 | 경쟁전 전적**을 자유롭게 전환합니다. 각 탭은 처음 열 때 자동으로 불러오며, 우측 상단 **새로고침**으로 다시 조회할 수 있습니다.
+4. 상단 탭에서 **오늘의 상점 | 보유 스킨 | 장착 장비 | 전적 정보**를 자유롭게 전환합니다. 각 탭은 처음 열 때 자동으로 불러오며, 우측 상단 **새로고침**으로 다시 조회할 수 있습니다.
    - **보유 스킨** 탭 상단 검색창에 스킨 이름이나 무기 이름(예: `밴달`)을 입력하면 목록이 필터링됩니다.
-   - **경쟁전 전적** 탭에서 RR 획득량은 초록색(+), 감소는 빨간색(-)으로, 승급/강등은 색상으로 구분됩니다.
+   - **전적 정보** 탭 상단의 `전체 | 경쟁전` 필터로 모든 모드의 최근 전적과 경쟁전 전적을 전환합니다. 경쟁전 경기의 RR 획득량은 초록색(+), 감소는 빨간색(-)으로, 승급/강등은 색상으로 구분됩니다.
 
 로그인 토큰은 메모리에서만 사용하며 기기에 저장하지 않습니다. 앱을 다시 켜면 다시 로그인해야 합니다. (토큰 유효시간은 약 1시간이며, 만료되면 각 탭에 오류가 표시되고 **다시 로그인**으로 새 세션을 만들 수 있습니다.)
 
@@ -75,8 +75,10 @@ app/build/outputs/apk/debug/app-debug.apk
 | 5. 지갑 | `GET https://pd.{shard}.a.pvp.net/store/v1/wallet/{puuid}` | 4번과 동일한 헤더 |
 | 6. 스킨 매칭 | `GET https://valorant-api.com/v1/weapons/skinlevels?language=ko-KR` | UUID → 한국어 `displayName`, `displayIcon` |
 | 7. 보유 스킨 | `GET https://pd.{shard}.a.pvp.net/store/v1/entitlements/{puuid}/e7c63390-eda7-46e0-bb7a-a6abdacd2433` | 스킨 레벨 UUID 목록 → `GET https://valorant-api.com/v1/weapons?language=ko-KR`의 무기·스킨·레벨 매핑으로 이름/이미지 연결 (4번과 동일한 헤더) |
-| 8. 장착 장비 | `GET https://pd.{shard}.a.pvp.net/personalization/v2/players/{puuid}/playerloadout` | `Guns[]`(무기 ID·스킨 ID·스킨 레벨 ID·변형 ID) → `weapons?language=ko-KR` 매핑, `Identity.PlayerCardID` → `GET https://valorant-api.com/v1/playercards/{id}?language=ko-KR` |
-| 9. 경쟁전 전적 | `GET https://pd.{shard}.a.pvp.net/mmr/v1/players/{puuid}/competitiveupdates?startIndex=0&endIndex=15&queue=competitive` | `MapID` → `GET https://valorant-api.com/v1/maps?language=ko-KR`, `TierAfterUpdate` → `GET https://valorant-api.com/v1/competitivetiers?language=ko-KR`(최신 에피소드) |
+| 8. 장착 장비 | `GET https://pd.{shard}.a.pvp.net/personalization/v3/players/{puuid}/playerloadout` (404면 v2 폴백) | `Guns[]`(무기 ID·스킨 ID·스킨 레벨 ID·변형 ID) → `weapons?language=ko-KR` 매핑, `Identity.PlayerCardID` → `GET https://valorant-api.com/v1/playercards/{id}?language=ko-KR` |
+| 9. 전적 목록 | `GET https://pd.{shard}.a.pvp.net/match-history/v1/history/{puuid}?startIndex=0&endIndex=12` (`경쟁전` 필터 시 `&queue=competitive`) | `History[]`의 `MatchID`·`GameStartTime`·`QueueID` |
+| 10. 경쟁전 보정 | `GET https://pd.{shard}.a.pvp.net/mmr/v1/players/{puuid}/competitiveupdates?startIndex=0&endIndex=15&queue=competitive` | `MatchID`로 전적에 `TierAfterUpdate`(→ `competitivetiers?language=ko-KR`), `RankedRatingAfterUpdate`, `RankedRatingEarned`, `CompetitiveMovement` 오버레이 |
+| 11. 경기 상세 | `GET https://pd.{shard}.a.pvp.net/match-details/v1/matches/{matchId}` (최대 12경기, 5스레드 병렬) | `matchInfo`(맵·모드·시작 시각), `players[]`(내 PUUID의 `characterId` → `agents?isPlayableCharacter=true&language=ko-KR`, `stats` K/D/A·score·roundsPlayed), `teams[]`(승패·`roundsWon`/`roundsPlayed` 라운드 점수) |
 
 ### 이전 앱의 헤더 오류를 피하는 포인트
 
@@ -85,7 +87,7 @@ app/build/outputs/apk/debug/app-debug.apk
 3. **`storefront/v3`는 `POST` + `Content-Type: application/json` + 본문 `{}`** — 구버전 v2의 `GET` 방식이 아닙니다.
 4. **Entitlements 요청에도 `Content-Type: application/json` + 본문 `{}`** 를 함께 보냅니다.
 5. **데스크톱 `User-Agent`** 를 명시해 OkHttp 기본 UA(`okhttp/4.12.0`)로 거절되지 않게 합니다.
-6. 모든 `pd.{shard}` 요청(상점·지갑·보유 스킨·장착 장비·경쟁전 전적)이 **같은 헤더 묶음(`riotHeaders`)** 을 공유해 한쪽만 빠지는 실수를 막습니다.
+6. 모든 `pd.{shard}` 요청(상점·지갑·보유 스킨·장착 장비·전적 정보)이 **같은 헤더 묶음(`riotHeaders`)** 을 공유해 한쪽만 빠지는 실수를 막습니다.
 7. 오류가 나면 `HTTP 코드 + 라이엇 응답 본문 일부`를 해당 탭의 오류 영역에 그대로 보여 주어 어느 단계에서 무엇이 거절됐는지 바로 알 수 있습니다.
 
 ### 지역 → shard 매핑
@@ -123,7 +125,7 @@ valorant-store-android/
             ├── layout/item_offer.xml         # 오늘의 상점 카드
             ├── layout/item_owned_skin.xml    # 보유 스킨 카드
             ├── layout/item_loadout.xml       # 장착 장비 카드
-            ├── layout/item_comp_match.xml    # 경쟁전 경기 카드
+            ├── layout/item_comp_match.xml    # 전적 정보 경기 카드
             ├── values/{strings,colors,themes}.xml
             ├── values-v35/themes.xml
             ├── drawable/ic_launcher_foreground.xml
@@ -143,4 +145,6 @@ valorant-store-android/
 - 스킨 이미지(`displayIcon`)가 null/빈 값인 스킨은 이미지 대신 플레이스홀더 아이콘이 표시되고, 이름·설명은 그대로 나옵니다. 장착 장비는 변형(크로마) 이미지를 우선 사용합니다.
 - 지갑 잔액 조회만 실패하면 상점 목록은 그대로 보여 주고 오류 메시지를 함께 표시합니다.
 - `competitiveupdates`는 `endIndex=15`를 요청하고, 서버가 거절하면 `endIndex=10`으로 자동 재시도합니다.
-- `valorant-api.com` 카탈로그(무기·맵·티어·플레이어 카드)는 앱 실행 중 메모리에 캐시됩니다.
+- 장착 장비는 Riot이 `personalization/v2`를 폐기(HTTP 404)해 **`personalization/v3`** 를 사용합니다. v3에서도 `Guns[]`·`Identity` 구조는 동일하며 `Sprays`가 `ActiveExpressions`로 바뀌었습니다(이 앱은 `Guns[]`·`Identity`만 사용). 혹시 v3가 404면 v2로 한 번 더 시도합니다.
+- 전적 정보에서 개별 경기의 `match-details` 조회가 실패하면 `match-history`·`competitiveupdates` 요약(맵·일시·모드·티어/RR)으로 폴백해 탭 전체가 실패하지 않습니다. 데스매치처럼 팀 구분이 없는 모드는 승/패·라운드 점수 없이 K/D/A만 표시합니다.
+- `valorant-api.com` 카탈로그(무기·맵·티어·플레이어 카드·요원)는 앱 실행 중 메모리에 캐시됩니다.

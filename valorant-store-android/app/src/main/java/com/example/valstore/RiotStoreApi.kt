@@ -11,6 +11,9 @@ import java.net.URLDecoder
 import java.text.Collator
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** Riot API 호출 중 발생한, 화면에 그대로 보여 줄 수 있는 오류. */
@@ -58,7 +61,7 @@ data class StoreSummary(
     val walletError: String? = null
 )
 
-/** 로그인 직후 한 번 만들어 여러 탭(상점·보유 스킨·장착 장비·경쟁전 전적)이 재사용하는 세션. */
+/** 로그인 직후 한 번 만들어 여러 탭(상점·보유 스킨·장착 장비·전적 정보)이 재사용하는 세션. */
 data class RiotSession(
     val account: RiotAccount,
     val accessToken: String,
@@ -88,17 +91,60 @@ data class LoadoutInfo(
     val slots: List<LoadoutSlot>
 )
 
-data class CompetitiveMatch(
+enum class MatchResult { WIN, LOSS, DRAW, UNKNOWN }
+
+/** 전적 목록의 한 경기. */
+data class MatchRecord(
     val matchId: String,
-    val mapName: String,
     val startTimeMillis: Long,
-    val tierAfter: Int,
+    val modeLabel: String,
+    val mapName: String,
+    val agentName: String,
+    val agentIconUrl: String,
+    val kills: Int?,
+    val deaths: Int?,
+    val assists: Int?,
+    val acs: Int?,
+    val result: MatchResult,
+    val scoreLabel: String,
+    val isCompetitive: Boolean,
+    val hasDetail: Boolean,
+    val tierName: String? = null,
+    val tierIconUrl: String? = null,
+    val rrAfter: Int? = null,
+    val rrEarned: Int? = null,
+    val movementLabel: String? = null
+)
+
+/** 전적 정보 탭 결과: 경기 목록 + 경쟁전 필터일 때의 현재 티어/RR 요약. */
+data class MatchHistory(
+    val matches: List<MatchRecord>,
+    val competitiveOnly: Boolean,
+    val currentTierName: String? = null,
+    val currentTierIconUrl: String? = null,
+    val currentRr: Int? = null
+)
+
+private data class AgentInfo(
+    val name: String,
+    val iconUrl: String
+)
+
+private data class MatchHistoryEntry(
+    val matchId: String,
+    val gameStartTime: Long,
+    val queueId: String
+)
+
+private data class CompetitiveUpdate(
+    val matchId: String,
+    val mapId: String,
+    val matchStartTime: Long,
     val tierBefore: Int,
-    val tierName: String,
-    val tierIconUrl: String,
+    val tierAfter: Int,
     val rrAfter: Int,
     val rrEarned: Int,
-    val movementLabel: String
+    val movementRaw: String
 )
 
 private data class SkinCatalogEntry(
@@ -143,6 +189,9 @@ object RiotStoreApi {
     /** entitlement 타입 UUID: 보유 스킨(스킨 레벨) 목록. */
     const val SKIN_TYPE_UUID = "e7c63390-eda7-46e0-bb7a-a6abdacd2433"
 
+    /** 전적 정보 탭이 한 번에 불러오는 최근 경기 수(match-history endIndex). */
+    private const val MATCH_HISTORY_PAGE_SIZE = 12
+
     /** 공백 없이 직렬화한 PC 플랫폼 JSON. 이 값 자체가 서버 검증 대상이라 형식을 바꾸면 안 된다. */
     private const val CLIENT_PLATFORM_JSON =
         "{\"platformType\":\"PC\",\"platformOS\":\"Windows\",\"platformOSVersion\":\"10.0.19045.1.256.64bit\",\"platformChipset\":\"Unknown\"}"
@@ -165,6 +214,13 @@ object RiotStoreApi {
             .build()
     }
 
+    /** match-details 여러 경기를 동시에 불러올 때 쓰는 고정 스레드 풀(OkHttp 호스트당 동시 요청 5에 맞춤). */
+    private val detailExecutor: ExecutorService by lazy {
+        Executors.newFixedThreadPool(5) { runnable ->
+            Thread(runnable, "val-match-detail").apply { isDaemon = true }
+        }
+    }
+
     @Volatile
     private var skinCatalogCache: Map<String, SkinInfo>? = null
 
@@ -179,6 +235,9 @@ object RiotStoreApi {
 
     @Volatile
     private var playerCardCache: Map<String, Pair<String, String>> = emptyMap()
+
+    @Volatile
+    private var agentCatalogCache: Map<String, AgentInfo>? = null
 
     // ------------------------------------------------------------------
     // 로그인 리다이렉트 파싱 / JWT
@@ -499,17 +558,20 @@ object RiotStoreApi {
     // ------------------------------------------------------------------
 
     /**
-     * GET https://pd.{shard}.a.pvp.net/personalization/v2/players/{puuid}/playerloadout
+     * GET https://pd.{shard}.a.pvp.net/personalization/v3/players/{puuid}/playerloadout
      * 장착 중인 무기 스킨·변형·플레이어 카드를 한국어 정보로 돌려준다.
+     * Riot이 v2를 폐기(404)했으므로 v3를 사용하고, 혹시 v3가 404면 v2로 한 번 더 시도한다.
      */
     fun fetchLoadout(session: RiotSession): LoadoutInfo {
-        val account = session.account
-        val request = Request.Builder()
-            .url("https://pd.${account.shard}.a.pvp.net/personalization/v2/players/${account.puuid}/playerloadout")
-            .headers(riotHeaders(session.accessToken, session.entitlementsToken, session.clientVersion))
-            .get()
-            .build()
-        val json = execute(request, "장착 장비 조회")
+        val json = try {
+            fetchPlayerLoadout(session, "v3")
+        } catch (e: RiotApiException) {
+            if (e.message?.contains("HTTP 404") == true) {
+                fetchPlayerLoadout(session, "v2")
+            } else {
+                throw e
+            }
+        }
 
         val identity = json.optJSONObject("Identity") ?: JSONObject()
         val cardId = identity.optString("PlayerCardID")
@@ -582,6 +644,16 @@ object RiotStoreApi {
         )
     }
 
+    private fun fetchPlayerLoadout(session: RiotSession, version: String): JSONObject {
+        val account = session.account
+        val request = Request.Builder()
+            .url("https://pd.${account.shard}.a.pvp.net/personalization/$version/players/${account.puuid}/playerloadout")
+            .headers(riotHeaders(session.accessToken, session.entitlementsToken, session.clientVersion))
+            .get()
+            .build()
+        return execute(request, "장착 장비 조회")
+    }
+
     private fun fetchPlayerCard(cardId: String): Pair<String, String> {
         synchronized(playerCardCache) {
             playerCardCache[cardId]?.let { return it }
@@ -604,50 +676,119 @@ object RiotStoreApi {
     }
 
     // ------------------------------------------------------------------
-    // 경쟁전 전적
+    // 전적 정보
     // ------------------------------------------------------------------
 
     /**
-     * GET https://pd.{shard}.a.pvp.net/mmr/v1/players/{puuid}/competitiveupdates?startIndex=0&endIndex=15&queue=competitive
-     * 최근 경쟁전 경기별 맵·일시·티어·RR 변동을 돌려준다.
+     * 최근 전적을 불러온다.
+     *
+     * 1. GET match-history/v1/history/{puuid}?startIndex=0&endIndex=12 (competitiveOnly면 &queue=competitive)
+     * 2. GET mmr/v1/players/{puuid}/competitiveupdates?startIndex=0&endIndex=15&queue=competitive (경쟁전 RR/티어 오버레이)
+     * 3. 각 경기 GET match-details/v1/matches/{matchId}를 5개 스레드로 병렬 조회해 요원·K/D/A·ACS·승패·라운드 점수 추출
+     *
+     * 개별 경기 상세 조회가 실패하면 match-history/competitiveupdates 요약으로 폴백해 전체 탭이 실패하지 않게 한다.
      */
-    fun fetchCompetitiveHistory(session: RiotSession): List<CompetitiveMatch> {
-        val json = try {
-            fetchCompetitiveUpdates(session, endIndex = 15)
-        } catch (e: RiotApiException) {
-            // 서버가 endIndex 15를 거절하는 경우를 대비해 10으로 한 번 더 시도한다.
-            fetchCompetitiveUpdates(session, endIndex = 10)
-        }
-        val matches = json.optJSONArray("Matches") ?: return emptyList()
+    fun fetchMatchHistory(session: RiotSession, competitiveOnly: Boolean): MatchHistory {
+        val account = session.account
+        val entries = fetchMatchHistoryEntries(session, competitiveOnly)
 
         val maps = runCatching { fetchMapCatalog() }.getOrDefault(emptyMap())
         val tiers = runCatching { fetchTierCatalog() }.getOrDefault(emptyMap())
+        val agents = runCatching { fetchAgentCatalog() }.getOrDefault(emptyMap())
 
-        val result = ArrayList<CompetitiveMatch>(matches.length())
+        // 경쟁전 경기의 티어/RR은 competitiveupdates로 오버레이한다. 실패해도 전적 목록은 그대로 보여 준다.
+        val compUpdates = runCatching { fetchCompetitiveUpdatesMap(session) }.getOrDefault(emptyMap())
+
+        val details = fetchMatchDetailsParallel(session, entries.map { it.matchId })
+
+        val records = ArrayList<MatchRecord>(entries.size)
+        for (entry in entries) {
+            val idKey = entry.matchId.lowercase()
+            val update = compUpdates[idKey]
+            val detail = details[idKey]
+            records.add(
+                if (detail != null) {
+                    buildRecordFromDetail(entry, detail, account.puuid, maps, tiers, agents, update)
+                } else {
+                    buildRecordFromSummary(entry, update, maps, tiers)
+                }
+            )
+        }
+        records.sortByDescending { it.startTimeMillis }
+
+        val latestUpdate = compUpdates.values.maxByOrNull { it.matchStartTime }
+        val currentTier = latestUpdate?.let { tiers[it.tierAfter] }
+        val currentTierName = latestUpdate?.let {
+            currentTier?.name ?: if (it.tierAfter == 0) "랭크 없음" else "티어 ${it.tierAfter}"
+        }
+        val currentTierIconUrl = if (latestUpdate != null && latestUpdate.tierAfter > 0) {
+            currentTier?.iconUrl?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+
+        return MatchHistory(
+            matches = records,
+            competitiveOnly = competitiveOnly,
+            currentTierName = currentTierName,
+            currentTierIconUrl = currentTierIconUrl,
+            currentRr = latestUpdate?.rrAfter
+        )
+    }
+
+    private fun fetchMatchHistoryEntries(session: RiotSession, competitiveOnly: Boolean): List<MatchHistoryEntry> {
+        val account = session.account
+        val queuePart = if (competitiveOnly) "&queue=competitive" else ""
+        val url = "https://pd.${account.shard}.a.pvp.net/match-history/v1/history/${account.puuid}" +
+            "?startIndex=0&endIndex=$MATCH_HISTORY_PAGE_SIZE$queuePart"
+        val request = Request.Builder()
+            .url(url)
+            .headers(riotHeaders(session.accessToken, session.entitlementsToken, session.clientVersion))
+            .get()
+            .build()
+        val json = execute(request, "전적 목록 조회")
+        val history = json.optJSONArray("History") ?: return emptyList()
+
+        val entries = ArrayList<MatchHistoryEntry>(history.length())
+        for (i in 0 until history.length()) {
+            val item = history.optJSONObject(i) ?: continue
+            val matchId = item.optString("MatchID").trim()
+            if (matchId.isEmpty()) continue
+            entries.add(
+                MatchHistoryEntry(
+                    matchId = matchId,
+                    gameStartTime = item.optLong("GameStartTime", 0L),
+                    queueId = optPlainString(item, "QueueID")
+                )
+            )
+        }
+        return entries
+    }
+
+    private fun fetchCompetitiveUpdatesMap(session: RiotSession): Map<String, CompetitiveUpdate> {
+        val json = try {
+            fetchCompetitiveUpdates(session, endIndex = 15)
+        } catch (e: RiotApiException) {
+            if (e.message?.contains("HTTP 404") == true) throw e
+            // 서버가 endIndex 15를 거절하는 경우를 대비해 10으로 한 번 더 시도한다.
+            fetchCompetitiveUpdates(session, endIndex = 10)
+        }
+        val matches = json.optJSONArray("Matches") ?: return emptyMap()
+
+        val result = HashMap<String, CompetitiveUpdate>(matches.length())
         for (i in 0 until matches.length()) {
             val match = matches.optJSONObject(i) ?: continue
-            val mapId = match.optString("MapID").trim().lowercase()
-            val mapName = maps[mapId]
-                ?: maps[mapId.substringAfterLast('/')]
-                ?: "알 수 없는 맵"
-
-            val tierAfter = match.optInt("TierAfterUpdate", 0)
-            val tierBefore = match.optInt("TierBeforeUpdate", 0)
-            val tier = tiers[tierAfter]
-
-            result.add(
-                CompetitiveMatch(
-                    matchId = match.optString("MatchID"),
-                    mapName = mapName,
-                    startTimeMillis = match.optLong("MatchStartTime", 0L),
-                    tierAfter = tierAfter,
-                    tierBefore = tierBefore,
-                    tierName = tier?.name ?: if (tierAfter == 0) "랭크 없음" else "티어 $tierAfter",
-                    tierIconUrl = tier?.iconUrl.orEmpty(),
-                    rrAfter = match.optInt("RankedRatingAfterUpdate", 0),
-                    rrEarned = match.optInt("RankedRatingEarned", 0),
-                    movementLabel = resolveMovement(match.optString("CompetitiveMovement", ""), tierBefore, tierAfter)
-                )
+            val matchId = match.optString("MatchID").trim().lowercase()
+            if (matchId.isEmpty()) continue
+            result[matchId] = CompetitiveUpdate(
+                matchId = matchId,
+                mapId = match.optString("MapID").trim(),
+                matchStartTime = match.optLong("MatchStartTime", 0L),
+                tierBefore = match.optInt("TierBeforeUpdate", 0),
+                tierAfter = match.optInt("TierAfterUpdate", 0),
+                rrAfter = match.optInt("RankedRatingAfterUpdate", 0),
+                rrEarned = match.optInt("RankedRatingEarned", 0),
+                movementRaw = match.optString("CompetitiveMovement", "")
             )
         }
         return result
@@ -662,7 +803,284 @@ object RiotStoreApi {
             .headers(riotHeaders(session.accessToken, session.entitlementsToken, session.clientVersion))
             .get()
             .build()
-        return execute(request, "경쟁전 전적 조회")
+        return execute(request, "경쟁전 전적 보정 조회")
+    }
+
+    private fun fetchMatchDetailsParallel(
+        session: RiotSession,
+        matchIds: List<String>
+    ): Map<String, JSONObject> {
+        if (matchIds.isEmpty()) return emptyMap()
+
+        val futures = matchIds.map { matchId ->
+            matchId to detailExecutor.submit(Callable<Pair<String, JSONObject>?> {
+                val json = runCatching { fetchMatchDetail(session, matchId) }.getOrNull()
+                if (json != null) Pair(matchId, json) else null
+            })
+        }
+
+        val result = HashMap<String, JSONObject>()
+        for ((_, future) in futures) {
+            val detail = try {
+                future.get(25, TimeUnit.SECONDS)
+            } catch (e: Exception) {
+                future.cancel(true)
+                null
+            }
+            if (detail != null) result[detail.first.lowercase()] = detail.second
+        }
+        return result
+    }
+
+    private fun fetchMatchDetail(session: RiotSession, matchId: String): JSONObject {
+        val account = session.account
+        val request = Request.Builder()
+            .url("https://pd.${account.shard}.a.pvp.net/match-details/v1/matches/$matchId")
+            .headers(riotHeaders(session.accessToken, session.entitlementsToken, session.clientVersion))
+            .get()
+            .build()
+        return execute(request, "경기 상세 조회")
+    }
+
+    private fun buildRecordFromDetail(
+        entry: MatchHistoryEntry,
+        detail: JSONObject,
+        puuid: String,
+        maps: Map<String, String>,
+        tiers: Map<Int, TierInfo>,
+        agents: Map<String, AgentInfo>,
+        update: CompetitiveUpdate?
+    ): MatchRecord {
+        val info = detail.optJSONObject("matchInfo") ?: JSONObject()
+        val mapIdRaw = info.optString("mapId").trim().lowercase()
+        val mapName = resolveMapName(mapIdRaw, maps)
+            ?: update?.let { resolveMapName(it.mapId.lowercase(), maps) }
+            ?: "알 수 없는 맵"
+
+        val queueId = optPlainString(info, "queueID").ifBlank { entry.queueId }
+        val gameMode = optPlainString(info, "gameMode")
+        val isRanked = info.optBoolean("isRanked", false) || queueId.equals("competitive", true)
+        val provisioningFlowId = optPlainString(info, "provisioningFlowID")
+        val completionState = optPlainString(info, "completionState")
+        val gameStart = info.optLong("gameStartMillis", 0L).takeIf { it > 0L } ?: entry.gameStartTime
+
+        var agentName = ""
+        var agentIconUrl = ""
+        var kills: Int? = null
+        var deaths: Int? = null
+        var assists: Int? = null
+        var acs: Int? = null
+        var playerTeamId = ""
+        var playerTier = 0
+
+        val players = detail.optJSONArray("players")
+        val player = findPlayer(players, puuid)
+        if (player != null) {
+            playerTeamId = optPlainString(player, "teamId")
+            playerTier = player.optInt("competitiveTier", 0)
+
+            val characterId = player.optString("characterId").trim().lowercase()
+            val agent = agents[characterId]
+            if (agent != null) {
+                agentName = agent.name
+                agentIconUrl = agent.iconUrl
+            }
+
+            val stats = player.optJSONObject("stats")
+            if (stats != null) {
+                kills = stats.optInt("kills", 0)
+                deaths = stats.optInt("deaths", 0)
+                assists = stats.optInt("assists", 0)
+                val rounds = stats.optInt("roundsPlayed", 0)
+                if (rounds > 0) {
+                    acs = Math.round(stats.optInt("score", 0).toDouble() / rounds).toInt()
+                }
+            }
+        }
+
+        var result = MatchResult.UNKNOWN
+        var scoreLabel = ""
+
+        val teams = detail.optJSONArray("teams")
+        var myTeam: JSONObject? = null
+        var otherTeam: JSONObject? = null
+        if (teams != null) {
+            for (i in 0 until teams.length()) {
+                val team = teams.optJSONObject(i) ?: continue
+                val teamId = optPlainString(team, "teamId")
+                if (playerTeamId.isNotEmpty() && teamId.equals(playerTeamId, ignoreCase = true)) {
+                    myTeam = team
+                } else if (teams.length() == 2) {
+                    otherTeam = team
+                }
+            }
+        }
+
+        val modeKey = queueId.lowercase()
+        val isDeathmatch = modeKey == "deathmatch" ||
+            gameMode.equals("Deathmatch", true) ||
+            gameMode.equals("ShootingRange", true)
+
+        if (myTeam != null && !isDeathmatch) {
+            val won = myTeam.optBoolean("won", false)
+            val roundsWon = myTeam.optInt("roundsWon", 0)
+            val roundsPlayed = myTeam.optInt("roundsPlayed", 0)
+            val roundsLost = (roundsPlayed - roundsWon).coerceAtLeast(0)
+            val points = myTeam.optInt("numPoints", 0)
+            val otherPoints = otherTeam?.optInt("numPoints", 0) ?: 0
+
+            result = when {
+                completionState.equals("VoteDraw", true) -> MatchResult.DRAW
+                roundsWon == roundsLost && roundsWon > 0 -> MatchResult.DRAW
+                won -> MatchResult.WIN
+                else -> MatchResult.LOSS
+            }
+            scoreLabel = when {
+                roundsWon + roundsLost > 0 -> "$roundsWon : $roundsLost"
+                points > 0 && otherTeam != null -> "$points : $otherPoints"
+                points > 0 -> "$points"
+                else -> ""
+            }
+        }
+
+        val competitive = isRanked || update != null
+        val updateTier = update?.let { tiers[it.tierAfter] }
+        val tierName = when {
+            update != null -> updateTier?.name ?: if (update.tierAfter == 0) "랭크 없음" else "티어 ${update.tierAfter}"
+            competitive && playerTier > 0 -> tiers[playerTier]?.name ?: "티어 $playerTier"
+            else -> null
+        }
+        val tierIconUrl = when {
+            update != null && update.tierAfter > 0 -> updateTier?.iconUrl
+            competitive && playerTier > 0 -> tiers[playerTier]?.iconUrl
+            else -> null
+        }?.takeIf { it.isNotBlank() }
+
+        return MatchRecord(
+            matchId = entry.matchId,
+            startTimeMillis = gameStart,
+            modeLabel = resolveModeLabel(queueId, gameMode, isRanked, provisioningFlowId),
+            mapName = mapName,
+            agentName = agentName,
+            agentIconUrl = agentIconUrl,
+            kills = kills,
+            deaths = deaths,
+            assists = assists,
+            acs = acs,
+            result = result,
+            scoreLabel = scoreLabel,
+            isCompetitive = competitive,
+            hasDetail = true,
+            tierName = tierName,
+            tierIconUrl = tierIconUrl,
+            rrAfter = update?.rrAfter,
+            rrEarned = update?.rrEarned,
+            movementLabel = update?.let { resolveMovement(it.movementRaw, it.tierBefore, it.tierAfter) }
+        )
+    }
+
+    private fun buildRecordFromSummary(
+        entry: MatchHistoryEntry,
+        update: CompetitiveUpdate?,
+        maps: Map<String, String>,
+        tiers: Map<Int, TierInfo>
+    ): MatchRecord {
+        val queueId = entry.queueId
+        val competitive = queueId.equals("competitive", true) || update != null
+        val mapName = update?.let { resolveMapName(it.mapId.lowercase(), maps) } ?: "알 수 없는 맵"
+        val tier = update?.let { tiers[it.tierAfter] }
+        val tierName = update?.let {
+            tier?.name ?: if (it.tierAfter == 0) "랭크 없음" else "티어 ${it.tierAfter}"
+        }
+
+        return MatchRecord(
+            matchId = entry.matchId,
+            startTimeMillis = entry.gameStartTime.takeIf { it > 0L } ?: update?.matchStartTime ?: 0L,
+            modeLabel = resolveModeLabel(queueId, "", competitive, ""),
+            mapName = mapName,
+            agentName = "",
+            agentIconUrl = "",
+            kills = null,
+            deaths = null,
+            assists = null,
+            acs = null,
+            result = MatchResult.UNKNOWN,
+            scoreLabel = "",
+            isCompetitive = competitive,
+            hasDetail = false,
+            tierName = tierName,
+            tierIconUrl = if (update != null && update.tierAfter > 0) tier?.iconUrl?.takeIf { it.isNotBlank() } else null,
+            rrAfter = update?.rrAfter,
+            rrEarned = update?.rrEarned,
+            movementLabel = update?.let { resolveMovement(it.movementRaw, it.tierBefore, it.tierAfter) }
+        )
+    }
+
+    private fun findPlayer(players: org.json.JSONArray?, puuid: String): JSONObject? {
+        if (players == null) return null
+        for (i in 0 until players.length()) {
+            val player = players.optJSONObject(i) ?: continue
+            if (player.optString("subject").equals(puuid, ignoreCase = true)) return player
+        }
+        return null
+    }
+
+    private fun resolveMapName(raw: String, maps: Map<String, String>): String? {
+        val key = raw.trim().lowercase()
+        if (key.isEmpty()) return null
+        return maps[key] ?: maps[key.substringAfterLast('/')]
+    }
+
+    /** queueID / gameMode / isRanked 조합을 한국어 모드 이름으로 바꾼다. */
+    private fun resolveModeLabel(
+        queueId: String,
+        gameMode: String,
+        isRanked: Boolean,
+        provisioningFlowId: String
+    ): String {
+        val q = queueId.trim().lowercase()
+        val byQueue = when (q) {
+            "competitive" -> "경쟁전"
+            "unrated" -> "일반전"
+            "swiftplay", "newmap" -> "신속플레이"
+            "spikerush" -> "스파이크 돌격"
+            "deathmatch" -> "데스매치"
+            "hurm" -> "팀 데스매치"
+            "ggteam" -> "에스컬레이션"
+            "onefa" -> "복제"
+            "premier", "premier-seasonmatch" -> "프리미어"
+            "custom", "customgame" -> "사용자 설정"
+            "snowball" -> "스노우볼 대전"
+            "skirmish2v2" -> "난투 2v2"
+            "skirmishascension1v1" -> "난투: 승천 1v1"
+            "skirmishascension2v2" -> "난투: 승천 2v2"
+            "abilitydraftarena" -> "건틀릿"
+            "dodgeball" -> "녹아웃"
+            "fortcollins" -> "리테이크"
+            "valaram", "aros_replication" -> "올 랜덤 원 사이트"
+            "tournamentmode" -> "토너먼트"
+            "seeding" -> "시딩"
+            "range" -> "사격장"
+            else -> ""
+        }
+        if (byQueue.isNotEmpty()) return byQueue
+        if (provisioningFlowId.equals("CustomGame", true)) return "사용자 설정"
+        if (isRanked) return "경쟁전"
+
+        val mode = gameMode.trim().lowercase()
+        return when {
+            mode.contains("deathmatch") && mode.contains("team") -> "팀 데스매치"
+            mode.contains("teamdeathmatch") -> "팀 데스매치"
+            mode.contains("deathmatch") -> "데스매치"
+            mode.contains("escalation") || mode.contains("ggteam") -> "에스컬레이션"
+            mode.contains("spikerush") || mode.contains("quickbomb") -> "스파이크 돌격"
+            mode.contains("swiftplay") -> "신속플레이"
+            mode.contains("replication") || mode.contains("oneforall") -> "복제"
+            mode.contains("snowball") -> "스노우볼 대전"
+            mode.contains("skirmish") -> "난투"
+            mode.contains("bomb") || mode.contains("standard") || mode.contains("plant") -> "일반전"
+            else -> if (q.isNotEmpty()) queueId else "기타"
+        }
     }
 
     private fun resolveMovement(raw: String, tierBefore: Int, tierAfter: Int): String {
@@ -674,6 +1092,13 @@ object RiotStoreApi {
             tierAfter < tierBefore && tierBefore > 0 && tierAfter > 0 -> "강등"
             else -> "유지"
         }
+    }
+
+    /** org.json에서 JSONObject.NULL을 빈 문자열로 정리해 꺼낸다. */
+    private fun optPlainString(obj: JSONObject, key: String): String {
+        val value = obj.opt(key) ?: return ""
+        if (value == JSONObject.NULL) return ""
+        return value.toString().trim()
     }
 
     // ------------------------------------------------------------------
@@ -755,6 +1180,34 @@ object RiotStoreApi {
 
         val catalog = WeaponCatalog(byLevel, bySkin, byChroma, weaponNames)
         weaponCatalogCache = catalog
+        return catalog
+    }
+
+    /** GET https://valorant-api.com/v1/agents?isPlayableCharacter=true&language=ko-KR → UUID별 요원 이름/아이콘 */
+    private fun fetchAgentCatalog(): Map<String, AgentInfo> {
+        agentCatalogCache?.let { return it }
+
+        val request = Request.Builder()
+            .url("https://valorant-api.com/v1/agents?isPlayableCharacter=true&language=ko-KR")
+            .get()
+            .header("Accept", JSON)
+            .header("User-Agent", DESKTOP_USER_AGENT)
+            .build()
+        val json = execute(request, "요원 목록 조회")
+        val data = json.optJSONArray("data") ?: return emptyMap()
+
+        val catalog = HashMap<String, AgentInfo>(data.length())
+        for (i in 0 until data.length()) {
+            val agent = data.optJSONObject(i) ?: continue
+            val uuid = agent.optString("uuid").trim().lowercase()
+            if (uuid.isEmpty()) continue
+            val name = cleanText(agent.optString("displayName")).ifBlank { "알 수 없는 요원" }
+            catalog[uuid] = AgentInfo(
+                name = name,
+                iconUrl = cleanIconUrl(agent.optString("displayIcon"))
+            )
+        }
+        agentCatalogCache = catalog
         return catalog
     }
 

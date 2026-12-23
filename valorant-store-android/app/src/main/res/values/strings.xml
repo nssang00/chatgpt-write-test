@@ -3,7 +3,7 @@
     <string name="app_name">발로란트 상점</string>
 
     <string name="title_store">발로란트 상점</string>
-    <string name="status_idle">라이엇 계정으로 로그인하면 상점·보유 스킨·장착 장비·경쟁전 전적을 불러옵니다.</string>
+    <string name="status_idle">라이엇 계정으로 로그인하면 상점·보유 스킨·장착 장비·전적 정보를 불러옵니다.</string>
     <string name="btn_login">라이엇 로그인</string>
     <string name="btn_logging_in">로그인 중...</string>
     <string name="btn_relogin">다시 로그인</string>
@@ -13,7 +13,7 @@
     <string name="tab_store">오늘의 상점</string>
     <string name="tab_owned">보유 스킨</string>
     <string name="tab_loadout">장착 장비</string>
-    <string name="tab_comp">경쟁전 전적</string>
+    <string name="tab_comp">전적 정보</string>
 
     <string name="account_placeholder">계정: -</string>
     <string name="account_format">계정: %1$s</string>
@@ -36,18 +36,18 @@
     <string name="status_store_loaded">%1$s 서버 (%2$s) · 오늘의 상점을 불러왔습니다.</string>
     <string name="status_loading_owned">보유 스킨을 불러오는 중...</string>
     <string name="status_loading_loadout">장착 장비를 불러오는 중...</string>
-    <string name="status_loading_comp">경쟁전 전적을 불러오는 중...</string>
+    <string name="status_loading_comp">전적 정보를 불러오는 중...</string>
     <string name="status_store_logged_out">로그인하면 오늘의 상점을 불러옵니다.</string>
     <string name="status_owned_logged_out">로그인하면 보유 스킨을 불러옵니다.</string>
     <string name="status_loadout_logged_out">로그인하면 장착 장비를 불러옵니다.</string>
-    <string name="status_comp_logged_out">로그인하면 경쟁전 전적을 불러옵니다.</string>
+    <string name="status_comp_logged_out">로그인하면 전적 정보를 불러옵니다.</string>
 
     <string name="error_login_prefix">로그인 실패: %1$s</string>
     <string name="error_store_prefix">상점 조회 실패: %1$s</string>
     <string name="error_wallet_prefix">상점은 불러왔지만 지갑 잔액 조회에 실패했습니다: %1$s</string>
     <string name="error_owned_prefix">보유 스킨 조회 실패: %1$s</string>
     <string name="error_loadout_prefix">장착 장비 조회 실패: %1$s</string>
-    <string name="error_comp_prefix">경쟁전 전적 조회 실패: %1$s</string>
+    <string name="error_comp_prefix">전적 조회 실패: %1$s</string>
 
     <string name="title_offers">오늘의 상점</string>
     <string name="offers_empty">오늘의 상점 정보가 없습니다.</string>
@@ -69,9 +69,21 @@
     <string name="account_level_format">계정 레벨 %1$d</string>
     <string name="loadout_charm_label">참(Charm) 장착</string>
 
-    <string name="title_comp">경쟁전 전적</string>
-    <string name="comp_empty">최근 경쟁전 경기 기록이 없습니다.</string>
-    <string name="comp_summary_format">최근 %1$d경기 · 현재 %2$s · RR %3$s</string>
+    <string name="title_comp">전적 정보</string>
+    <string name="filter_all">전체</string>
+    <string name="filter_competitive">경쟁전</string>
+    <string name="comp_empty">최근 경기 기록이 없습니다.</string>
+    <string name="comp_empty_competitive">최근 경쟁전 경기 기록이 없습니다.</string>
+    <string name="match_summary_count">최근 %1$d경기</string>
+    <string name="match_summary_record">%1$d승 %2$d패</string>
+    <string name="match_summary_draw">%1$d무</string>
+    <string name="match_summary_winrate">승률 %1$d%%</string>
+    <string name="match_summary_rr">RR %1$s</string>
+    <string name="match_win">승리</string>
+    <string name="match_loss">패배</string>
+    <string name="match_draw">무승부</string>
+    <string name="match_kda_format">K/D/A %1$d / %2$d / %3$d</string>
+    <string name="match_acs_format">ACS %1$d</string>
     <string name="comp_rr_format">RR %1$s</string>
     <string name="comp_earned_plus">+%1$d RR</string>
     <string name="comp_earned_minus">%1$d RR</string>

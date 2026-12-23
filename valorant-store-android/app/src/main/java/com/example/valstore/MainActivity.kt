@@ -83,9 +83,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvLoadoutEmpty: TextView
     private lateinit var tvLoadoutError: TextView
 
-    // 경쟁전 전적 탭
+    // 전적 정보 탭
     private lateinit var scrollComp: ScrollView
     private lateinit var btnRefreshComp: Button
+    private lateinit var tvFilterAll: TextView
+    private lateinit var tvFilterComp: TextView
     private lateinit var tvCompStatus: TextView
     private lateinit var tvCompSummary: TextView
     private lateinit var compContainer: LinearLayout
@@ -104,10 +106,12 @@ class MainActivity : AppCompatActivity() {
     private var storeSummary: StoreSummary? = null
     private var ownedSkins: List<OwnedSkin>? = null
     private var loadoutInfo: LoadoutInfo? = null
-    private var compMatches: List<CompetitiveMatch>? = null
+    private var matchHistory: MatchHistory? = null
+    private var matchFilterCompetitive = false
+    private var compRequestSeq = 0
     private var ownedAdapter: OwnedSkinAdapter? = null
 
-    private val matchDateFormatter = SimpleDateFormat("yyyy.MM.dd HH:mm", Locale.KOREA)
+    private val matchDateFormatter = SimpleDateFormat("MM.dd HH:mm", Locale.KOREA)
 
     private val loginLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -175,6 +179,8 @@ class MainActivity : AppCompatActivity() {
 
         scrollComp = findViewById(R.id.scrollComp)
         btnRefreshComp = findViewById(R.id.btnRefreshComp)
+        tvFilterAll = findViewById(R.id.tvFilterAll)
+        tvFilterComp = findViewById(R.id.tvFilterCompetitive)
         tvCompStatus = findViewById(R.id.tvCompStatus)
         tvCompSummary = findViewById(R.id.tvCompSummary)
         compContainer = findViewById(R.id.compContainer)
@@ -191,6 +197,8 @@ class MainActivity : AppCompatActivity() {
         btnRefreshOwned.setOnClickListener { refreshTab(TAB_OWNED) }
         btnRefreshLoadout.setOnClickListener { refreshTab(TAB_LOADOUT) }
         btnRefreshComp.setOnClickListener { refreshTab(TAB_COMP) }
+        tvFilterAll.setOnClickListener { selectMatchFilter(competitive = false) }
+        tvFilterComp.setOnClickListener { selectMatchFilter(competitive = true) }
         etOwnedSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -264,8 +272,11 @@ class MainActivity : AppCompatActivity() {
         storeSummary = null
         ownedSkins = null
         loadoutInfo = null
-        compMatches = null
+        matchHistory = null
+        matchFilterCompetitive = false
+        compRequestSeq++
         ownedAdapter = null
+        updateMatchFilterStyles()
 
         offersContainer.removeAllViews()
         lvOwnedSkins.adapter = null
@@ -340,7 +351,7 @@ class MainActivity : AppCompatActivity() {
             TAB_STORE -> if (force || storeSummary == null) loadStore(activeSession, force)
             TAB_OWNED -> if (force || ownedSkins == null) loadOwnedSkins(activeSession, force)
             TAB_LOADOUT -> if (force || loadoutInfo == null) loadLoadout(activeSession, force)
-            TAB_COMP -> if (force || compMatches == null) loadCompetitive(activeSession, force)
+            TAB_COMP -> if (force || matchHistory == null) loadMatchHistory(activeSession, force)
         }
     }
 
@@ -659,33 +670,71 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------
-    // 경쟁전 전적
+    // 전적 정보
     // ------------------------------------------------------------------
 
-    private fun loadCompetitive(activeSession: RiotSession, force: Boolean) {
-        if (TAB_COMP in loadingTabs) return
-        if (!force && compMatches != null) return
+    private fun selectMatchFilter(competitive: Boolean) {
+        if (matchFilterCompetitive == competitive) {
+            updateMatchFilterStyles()
+            if (matchHistory != null) return
+        }
+        matchFilterCompetitive = competitive
+        updateMatchFilterStyles()
+
+        val activeSession = session ?: return
+        if (loginInProgress) return
+        tabJobs[TAB_COMP]?.cancel()
+        tabJobs.remove(TAB_COMP)
+        loadingTabs.remove(TAB_COMP)
+        matchHistory = null
+        loadMatchHistory(activeSession, force = true)
+    }
+
+    private fun updateMatchFilterStyles() {
+        val states = listOf(
+            tvFilterAll to !matchFilterCompetitive,
+            tvFilterComp to matchFilterCompetitive
+        )
+        for ((view, selected) in states) {
+            view.isSelected = selected
+            view.setTextColor(getColor(if (selected) R.color.valorant_offwhite else R.color.valorant_muted))
+            view.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+            view.setBackgroundResource(
+                if (selected) R.drawable.bg_tab_selected else R.drawable.bg_tab_unselected
+            )
+        }
+    }
+
+    private fun loadMatchHistory(activeSession: RiotSession, force: Boolean) {
+        if (!force && matchHistory != null) return
+        val competitiveOnly = matchFilterCompetitive
+        val seq = ++compRequestSeq
         loadingTabs.add(TAB_COMP)
         updateRefreshButtons()
         hideError(tvCompError)
         tvCompStatus.visibility = View.VISIBLE
         tvCompStatus.text = getString(R.string.status_loading_comp)
+        tvCompSummary.visibility = View.GONE
+        tvCompEmpty.visibility = View.GONE
+        compContainer.removeAllViews()
 
         val generation = sessionGeneration
         tabJobs[TAB_COMP] = mainScope.launch {
             try {
-                val matches = withContext(Dispatchers.IO) { RiotStoreApi.fetchCompetitiveHistory(activeSession) }
-                if (generation != sessionGeneration) return@launch
-                compMatches = matches
-                bindCompetitive(matches)
+                val history = withContext(Dispatchers.IO) {
+                    RiotStoreApi.fetchMatchHistory(activeSession, competitiveOnly)
+                }
+                if (generation != sessionGeneration || seq != compRequestSeq) return@launch
+                matchHistory = history
+                bindMatchHistory(history)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (generation != sessionGeneration) return@launch
+                if (generation != sessionGeneration || seq != compRequestSeq) return@launch
                 tvCompStatus.text = getString(R.string.status_load_failed)
                 showError(tvCompError, getString(R.string.error_comp_prefix, e.message ?: e.javaClass.simpleName))
             } finally {
-                if (generation == sessionGeneration) {
+                if (seq == compRequestSeq) {
                     loadingTabs.remove(TAB_COMP)
                     tabJobs.remove(TAB_COMP)
                     updateRefreshButtons()
@@ -694,24 +743,46 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun bindCompetitive(matches: List<CompetitiveMatch>) {
+    private fun bindMatchHistory(history: MatchHistory) {
         tvCompStatus.visibility = View.GONE
         compContainer.removeAllViews()
+
+        val matches = history.matches
         if (matches.isEmpty()) {
             tvCompSummary.visibility = View.GONE
+            tvCompEmpty.text = getString(
+                if (history.competitiveOnly) R.string.comp_empty_competitive else R.string.comp_empty
+            )
             tvCompEmpty.visibility = View.VISIBLE
             return
         }
         tvCompEmpty.visibility = View.GONE
 
-        val latest = matches.first()
+        // 요약: 최근 N경기 · W승 L패 · 승률 P%
+        val wins = matches.count { it.result == MatchResult.WIN }
+        val losses = matches.count { it.result == MatchResult.LOSS }
+        val draws = matches.count { it.result == MatchResult.DRAW }
+        val decided = wins + losses
+        val summaryParts = ArrayList<String>()
+        summaryParts.add(getString(R.string.match_summary_count, matches.size))
+        if (decided > 0) {
+            var record = getString(R.string.match_summary_record, wins, losses)
+            if (draws > 0) record += " " + getString(R.string.match_summary_draw, draws)
+            val winRate = Math.round(wins * 100.0 / decided).toInt()
+            record += " · " + getString(R.string.match_summary_winrate, winRate)
+            summaryParts.add(record)
+        }
+        if (history.competitiveOnly) {
+            val tierName = history.currentTierName
+            if (!tierName.isNullOrBlank()) {
+                var rank = tierName
+                val rr = history.currentRr
+                if (rr != null) rank += " · " + getString(R.string.match_summary_rr, formatNumber(rr))
+                summaryParts.add(rank)
+            }
+        }
         tvCompSummary.visibility = View.VISIBLE
-        tvCompSummary.text = getString(
-            R.string.comp_summary_format,
-            matches.size,
-            latest.tierName,
-            formatNumber(latest.rrAfter)
-        )
+        tvCompSummary.text = summaryParts.joinToString(" · ")
 
         val inflater = LayoutInflater.from(this)
         val winColor = getColor(R.color.valorant_win)
@@ -720,53 +791,157 @@ class MainActivity : AppCompatActivity() {
 
         for (match in matches) {
             val row = inflater.inflate(R.layout.item_comp_match, compContainer, false)
-            val iconView = row.findViewById<ImageView>(R.id.ivCompTierIcon)
-            val mapView = row.findViewById<TextView>(R.id.tvCompMap)
-            val tierView = row.findViewById<TextView>(R.id.tvCompTier)
-            val dateView = row.findViewById<TextView>(R.id.tvCompDate)
-            val rrView = row.findViewById<TextView>(R.id.tvCompRr)
-            val earnedView = row.findViewById<TextView>(R.id.tvCompEarned)
-            val movementView = row.findViewById<TextView>(R.id.tvCompMovement)
+            val agentIcon = row.findViewById<ImageView>(R.id.ivMatchAgent)
+            val agentNameView = row.findViewById<TextView>(R.id.tvMatchAgent)
+            val mapView = row.findViewById<TextView>(R.id.tvMatchMap)
+            val modeView = row.findViewById<TextView>(R.id.tvMatchMode)
+            val outcomeView = row.findViewById<TextView>(R.id.tvMatchOutcome)
+            val scoreView = row.findViewById<TextView>(R.id.tvMatchScore)
+            val dateView = row.findViewById<TextView>(R.id.tvMatchDate)
+            val kdaView = row.findViewById<TextView>(R.id.tvMatchKda)
+            val acsView = row.findViewById<TextView>(R.id.tvMatchAcs)
+            val rightColumn = row.findViewById<LinearLayout>(R.id.matchRightColumn)
+            val tierIcon = row.findViewById<ImageView>(R.id.ivMatchTierIcon)
+            val tierNameView = row.findViewById<TextView>(R.id.tvMatchTierName)
+            val earnedView = row.findViewById<TextView>(R.id.tvMatchEarned)
+            val movementView = row.findViewById<TextView>(R.id.tvMatchMovement)
 
             mapView.text = match.mapName
-            tierView.text = match.tierName
+            modeView.text = match.modeLabel
             dateView.text = formatMatchDate(match.startTimeMillis)
-            rrView.text = getString(R.string.comp_rr_format, formatNumber(match.rrAfter))
 
-            val earned = match.rrEarned
-            earnedView.text = when {
-                earned > 0 -> getString(R.string.comp_earned_plus, earned)
-                earned < 0 -> getString(R.string.comp_earned_minus, earned)
-                else -> getString(R.string.comp_earned_zero)
+            when (match.result) {
+                MatchResult.WIN -> {
+                    outcomeView.visibility = View.VISIBLE
+                    outcomeView.text = getString(R.string.match_win)
+                    outcomeView.setTextColor(winColor)
+                }
+                MatchResult.LOSS -> {
+                    outcomeView.visibility = View.VISIBLE
+                    outcomeView.text = getString(R.string.match_loss)
+                    outcomeView.setTextColor(lossColor)
+                }
+                MatchResult.DRAW -> {
+                    outcomeView.visibility = View.VISIBLE
+                    outcomeView.text = getString(R.string.match_draw)
+                    outcomeView.setTextColor(mutedColor)
+                }
+                MatchResult.UNKNOWN -> outcomeView.visibility = View.GONE
             }
-            earnedView.setTextColor(
-                when {
-                    earned > 0 -> winColor
-                    earned < 0 -> lossColor
-                    else -> mutedColor
-                }
-            )
 
-            movementView.text = match.movementLabel
-            movementView.setTextColor(
-                when (match.movementLabel) {
-                    getString(R.string.movement_promoted) -> winColor
-                    getString(R.string.movement_demoted) -> lossColor
-                    else -> mutedColor
-                }
-            )
-
-            val iconUrl = match.tierIconUrl.trim()
-            if (iconUrl.isEmpty()) {
-                iconView.visibility = View.GONE
+            if (match.scoreLabel.isBlank()) {
+                scoreView.visibility = View.GONE
             } else {
-                iconView.visibility = View.VISIBLE
-                iconView.contentDescription = match.tierName
-                iconView.load(iconUrl) {
-                    crossfade(true)
+                scoreView.visibility = View.VISIBLE
+                scoreView.text = match.scoreLabel
+            }
+
+            agentNameView.text = match.agentName
+            loadAgentIcon(agentIcon, match.agentIconUrl, match.agentName)
+
+            val kills = match.kills
+            if (kills != null) {
+                kdaView.visibility = View.VISIBLE
+                kdaView.text = getString(
+                    R.string.match_kda_format,
+                    kills,
+                    match.deaths ?: 0,
+                    match.assists ?: 0
+                )
+            } else {
+                kdaView.visibility = View.GONE
+            }
+
+            val acs = match.acs
+            if (acs != null) {
+                acsView.visibility = View.VISIBLE
+                acsView.text = getString(R.string.match_acs_format, acs)
+            } else {
+                acsView.visibility = View.GONE
+            }
+
+            val hasRankInfo =
+                !match.tierName.isNullOrBlank() || match.rrEarned != null || match.rrAfter != null
+            if (!hasRankInfo) {
+                rightColumn.visibility = View.GONE
+            } else {
+                rightColumn.visibility = View.VISIBLE
+
+                val tierText = buildString {
+                    if (!match.tierName.isNullOrBlank()) append(match.tierName)
+                    if (match.rrAfter != null) {
+                        if (isNotEmpty()) append(" · ")
+                        append(getString(R.string.comp_rr_format, formatNumber(match.rrAfter)))
+                    }
+                }
+                if (tierText.isBlank()) {
+                    tierNameView.visibility = View.GONE
+                } else {
+                    tierNameView.visibility = View.VISIBLE
+                    tierNameView.text = tierText
+                }
+
+                val tierIconUrl = match.tierIconUrl.orEmpty().trim()
+                if (tierIconUrl.isEmpty()) {
+                    tierIcon.visibility = View.GONE
+                } else {
+                    tierIcon.visibility = View.VISIBLE
+                    tierIcon.contentDescription = match.tierName
+                    tierIcon.load(tierIconUrl) { crossfade(true) }
+                }
+
+                val earned = match.rrEarned
+                if (earned == null) {
+                    earnedView.visibility = View.GONE
+                } else {
+                    earnedView.visibility = View.VISIBLE
+                    earnedView.text = when {
+                        earned > 0 -> getString(R.string.comp_earned_plus, earned)
+                        earned < 0 -> getString(R.string.comp_earned_minus, earned)
+                        else -> getString(R.string.comp_earned_zero)
+                    }
+                    earnedView.setTextColor(
+                        when {
+                            earned > 0 -> winColor
+                            earned < 0 -> lossColor
+                            else -> mutedColor
+                        }
+                    )
+                }
+
+                val movement = match.movementLabel
+                if (movement.isNullOrBlank()) {
+                    movementView.visibility = View.GONE
+                } else {
+                    movementView.visibility = View.VISIBLE
+                    movementView.text = movement
+                    movementView.setTextColor(
+                        when (movement) {
+                            getString(R.string.movement_promoted) -> winColor
+                            getString(R.string.movement_demoted) -> lossColor
+                            else -> mutedColor
+                        }
+                    )
                 }
             }
+
             compContainer.addView(row)
+        }
+    }
+
+    private fun loadAgentIcon(iconView: ImageView, rawUrl: String, name: String) {
+        val iconUrl = rawUrl.trim()
+        if (iconUrl.isEmpty()) {
+            iconView.setImageResource(R.drawable.ic_skin_placeholder)
+            iconView.contentDescription = getString(R.string.offer_icon_placeholder_desc)
+        } else {
+            iconView.contentDescription = name
+            iconView.load(iconUrl) {
+                crossfade(true)
+                placeholder(R.drawable.ic_skin_placeholder)
+                error(R.drawable.ic_skin_placeholder)
+                fallback(R.drawable.ic_skin_placeholder)
+            }
         }
     }
 
