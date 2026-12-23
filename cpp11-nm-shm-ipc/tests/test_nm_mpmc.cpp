@@ -155,6 +155,15 @@ int main(int argc, char** argv) {
   const std::string channel = unique_channel("mpmc");
   const std::string go_file = unique_flag_file("mpmc_go");
 
+  // Keep one attachment open in the parent for the whole test. On Windows a
+  // named section object disappears as soon as its last handle is closed,
+  // whereas POSIX shared memory persists until shm_unlink(). Without this
+  // anchor the segment would vanish when the last child exits, and the final
+  // stats check would open a brand-new (zeroed) segment instead of the
+  // finished channel.
+  Channel anchor;
+  REQUIRE(anchor.open(channel, test_options()));
+
   std::vector<std::string> ready_files;
   std::vector<ChildProcess> children;
 
@@ -235,6 +244,7 @@ int main(int argc, char** argv) {
   CHECK(st.active_subscribers == 0);
   CHECK(st.total_published == static_cast<uint64_t>(kTotalMsgs));
   admin.close();
+  anchor.close();
 
   for (size_t i = 0; i < ready_files.size(); ++i) remove_marker(ready_files[i]);
   remove_marker(go_file);

@@ -111,6 +111,11 @@ Channel::ReclaimReport rep = Channel::reclaim("my_channel");
 Notes:
 - A `Publisher`/`Subscriber` must be opened and closed on the same thread
   (Windows named mutexes are thread-owned).
+- Channel lifetime differs by platform: POSIX shared memory persists until
+  `Channel::destroy`, while a Windows named section object is destroyed as soon
+  as its last handle is closed (i.e. when the last `Channel`/`Publisher`/
+  `Subscriber` attachment closes). On Windows, keep at least one endpoint or
+  `Channel` handle open to keep the channel alive.
 - The data path is lock-free and wait-free per ring enqueue/dequeue (Vyukov ring);
   memory ordering is `seq_cst` on chunk state/reader_mask transitions and
   release/acquire on ring cells.
