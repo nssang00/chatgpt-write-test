@@ -44,3 +44,23 @@ jobs:
       - name: Cleanup POSIX shared memory segments
         if: always() && runner.os == 'Linux'
         run: rm -f /dev/shm/shm_ipc_* 2>/dev/null || true
+
+  fault-injection:
+    name: Crash diagnostics / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure with fault injection
+        run: cmake -S cpp11-nm-shm-ipc -B cpp11-nm-shm-ipc/build -DCMAKE_BUILD_TYPE=Release -DNMIPC_BUILD_FAULT_TESTS=ON
+      - name: Build diagnostic executable
+        run: cmake --build cpp11-nm-shm-ipc/build --config Release --target test_fault_injection --parallel
+      - name: Strict crash recovery checks
+        run: ctest --test-dir cpp11-nm-shm-ipc/build -C Release -L fault_injection --output-on-failure
+      - name: Cleanup POSIX shared memory segments
+        if: always() && runner.os == 'Linux'
+        run: rm -f /dev/shm/shm_ipc_* 2>/dev/null || true

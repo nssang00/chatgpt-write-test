@@ -14,6 +14,14 @@
 #include <map>
 #include <mutex>
 
+// Test-only fault injection. The shipping nmipc target has no hooks.
+#ifdef NMIPC_TEST_FAULTS
+extern void nmipc_test_fault(const char* point);
+#define NMIPC_FAULT(point) ::nmipc_test_fault(point)
+#else
+#define NMIPC_FAULT(point) ((void)0)
+#endif
+
 namespace shm_ipc {
 
 static_assert(kMaxPublishers == 64 && kMaxSubscribers == 64,
@@ -235,6 +243,7 @@ void init_fresh_segment(ChannelImpl* im, const Layout& l,
     reset_ring(im, s);
   }
 
+  NMIPC_FAULT("init_before_ready");
   // Publish the fully initialized header (magic + version + init_state=READY).
   h->init_state.store(kInitReady, std::memory_order_release);
 }
@@ -366,6 +375,7 @@ bool clear_reader_bit_and_maybe_free(ChannelImpl* im, uint32_t idx,
   const uint64_t after = d->reader_mask.fetch_and(~bit, kSC);
   if (!(after & bit)) return false;
   if ((after & ~bit) == 0) {
+    NMIPC_FAULT("sub_last_reader_cleared");
     try_free_published_chunk(im, idx);
   }
   return true;
@@ -384,6 +394,7 @@ bool ring_enqueue(ChannelImpl* im, uint32_t sub_slot, uint32_t chunk_idx,
     if (diff == 0) {
       if (rm->enqueue_pos.compare_exchange_weak(pos, pos + 1,
                                                 std::memory_order_relaxed)) {
+        NMIPC_FAULT("pub_ring_reserved");
         c.chunk_idx.store(chunk_idx, std::memory_order_relaxed);
         c.epoch.store(sub_epoch, std::memory_order_relaxed);
         c.seq.store(pos + 1, std::memory_order_release);
@@ -638,6 +649,7 @@ bool Publisher::open(const std::string& channel_name,
         continue; // sl destructor releases the lock
       }
 
+      NMIPC_FAULT("pub_slot_claimed");
       // Claimed: activate, then advertise in active_pub_mask.
       h->pub_slots[s].store(detail::pack_slot(new_epoch, kSlotActive),
                             kSC);
@@ -786,6 +798,7 @@ bool Publisher::publish(uint32_t chunk_idx, uint32_t payload_size,
   }
 
   d->reader_mask.store(mask, kSC);
+  NMIPC_FAULT("pub_mask_set");
 
   if (mask == 0) {
     // Nobody to deliver to: return the chunk straight to FREE.
@@ -804,6 +817,7 @@ bool Publisher::publish(uint32_t chunk_idx, uint32_t payload_size,
     return false;
   }
 
+  NMIPC_FAULT("pub_marked_published");
   uint32_t delivered = 0;
   for (uint32_t t = 0; t < nt; ++t) {
     const uint32_t s = targets[t].slot;
@@ -814,6 +828,7 @@ bool Publisher::publish(uint32_t chunk_idx, uint32_t payload_size,
     if (valid_target) {
       if (ring_enqueue(im, s, chunk_idx, targets[t].epoch)) {
         ++delivered;
+        NMIPC_FAULT("pub_first_enqueued");
         continue;
       }
       // Ring full: bounded queue overflow drops the message for this slow
@@ -823,6 +838,7 @@ bool Publisher::publish(uint32_t chunk_idx, uint32_t payload_size,
     clear_reader_bit_and_maybe_free(im, chunk_idx, s);
   }
 
+  NMIPC_FAULT("pub_fanout_complete");
   // Post-publish cleanup: clear bits belonging to subscribers that became
   // inactive while we were publishing, and free if no readers remain.
   {
@@ -914,6 +930,7 @@ bool Subscriber::open(const std::string& channel_name,
         continue;
       }
 
+      NMIPC_FAULT("sub_slot_claimed");
       // Reset the ring while CLAIMED (not advertised yet).
       reset_ring(im, s);
 
@@ -952,6 +969,7 @@ void Subscriber::close() {
     // Stop new deliveries first, then drop our reference from every chunk
     // (including unread ring entries and currently borrowed chunks).
     h->active_sub_mask.fetch_and(~bit, kSC);
+    NMIPC_FAULT("sub_close_unadvertised");
     for (uint32_t c = 0; c < im->options.num_chunks; ++c) {
       ChunkDesc* d = im->chunk_desc(c);
       if (d->reader_mask.load(kSC) & bit) {
@@ -1004,6 +1022,7 @@ bool Subscriber::dequeue(uint32_t* out_chunk_idx) {
     if (diff == 0) {
       if (rm->dequeue_pos.compare_exchange_weak(pos, pos + 1,
                                                 std::memory_order_relaxed)) {
+        NMIPC_FAULT("sub_dequeue_reserved");
         const uint32_t idx = c.chunk_idx.load(std::memory_order_relaxed);
         const uint32_t ep = c.epoch.load(std::memory_order_relaxed);
         c.seq.store(pos + mask + 1, std::memory_order_release);

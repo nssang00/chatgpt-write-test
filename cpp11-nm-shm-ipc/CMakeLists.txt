@@ -67,3 +67,52 @@ foreach(t ${IPC_TESTS})
   add_test(NAME ${t} COMMAND ${t})
   set_tests_properties(${t} PROPERTIES TIMEOUT 120)
 endforeach()
+
+# Instrumented test library, separate from the production nmipc target.
+option(NMIPC_BUILD_FAULT_TESTS "Build deterministic crash diagnostics" OFF)
+if(NMIPC_BUILD_FAULT_TESTS)
+add_library(nmipc_fault STATIC src/shm_ipc.cpp)
+target_compile_definitions(nmipc_fault PRIVATE NMIPC_TEST_FAULTS)
+target_include_directories(nmipc_fault PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(nmipc_fault PUBLIC Threads::Threads)
+if(WIN32)
+  target_sources(nmipc_fault PRIVATE src/os_layer_win32.cpp)
+  target_compile_definitions(nmipc_fault PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+else()
+  target_sources(nmipc_fault PRIVATE src/os_layer_posix.cpp)
+  if(RT_LIBRARY)
+    target_link_libraries(nmipc_fault PUBLIC ${RT_LIBRARY})
+  endif()
+endif()
+add_executable(test_fault_injection tests/test_fault_injection.cpp tests/process_util.cpp)
+target_link_libraries(test_fault_injection PRIVATE nmipc_fault)
+if(MSVC)
+  target_compile_options(nmipc_fault PRIVATE /W4 /wd4324)
+  target_compile_options(test_fault_injection PRIVATE /W4 /wd4324)
+else()
+  target_compile_options(nmipc_fault PRIVATE -Wall -Wextra -Wpedantic)
+  target_compile_options(test_fault_injection PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+set(IPC_FAULT_POINTS
+  init_before_ready
+  pub_slot_claimed
+  sub_slot_claimed
+  pub_mask_set
+  pub_marked_published
+  pub_ring_reserved
+  pub_first_enqueued
+  pub_fanout_complete
+  sub_dequeue_reserved
+  sub_last_reader_cleared
+  sub_close_unadvertised
+  repeated_restart
+  repeated_sub_restart
+  repeated_publish_crash_exhaustion
+)
+foreach(point ${IPC_FAULT_POINTS})
+  add_test(NAME fault_${point} COMMAND test_fault_injection ${point})
+  set_tests_properties(fault_${point} PROPERTIES TIMEOUT 180 LABELS fault_injection)
+endforeach()
+
+endif() # NMIPC_BUILD_FAULT_TESTS

@@ -173,3 +173,35 @@ ctest --test-dir cpp11-nm-shm-ipc/build --output-on-failure
 ```
 
 CI builds Debug and Release with GCC, Clang (Release), and MSVC, runs all tests, and repeats multiprocess and typed API tests to check regressions (`.github/workflows/cpp11-ipc-ci.yml`).
+
+## Deterministic abnormal-termination diagnostics
+
+The optional test-only build pauses child processes at specific state
+transitions. The parent terminates them using SIGKILL/TerminateProcess,
+calls reclamation, and checks that existing subscribers and a restarted
+endpoint can exchange intact messages without reopening the channel. It
+also checks for orphaned chunks before closing surviving endpoints.
+No fault hooks are compiled into the normal `nmipc` library.
+
+```bash
+cmake -S cpp11-nm-shm-ipc -B cpp11-nm-shm-ipc/fault-build -DNMIPC_BUILD_FAULT_TESTS=ON
+cmake --build cpp11-nm-shm-ipc/fault-build --config Release --target test_fault_injection
+ctest --test-dir cpp11-nm-shm-ipc/fault-build -C Release -L fault_injection --output-on-failure
+```
+
+The cases cover incomplete initialization, slot claims, interrupted
+publishing (before and after publication, queue reservation, partial
+fanout, completed fanout), interrupted dequeue/release/close, 66 repeated
+publisher and subscriber deaths across slot reuse, and cumulative pool
+exhaustion. A lost *in-flight* message is permitted; permanent queue
+blockage, a lost fully enqueued message, failure to send subsequent
+messages, or resource leaks are failures.
+
+**Known failures:** the current core can leak chunks if a publisher
+dies after marking a chunk PUBLISHED but before completing fanout, or if
+the last subscriber dies after clearing its reader bit before freeing
+the chunk. A publisher death after reserving a ring cell can additionally
+block that live subscriber's queue. Repeated partial publishes can
+exhaust the pool. The diagnostic job intentionally reports these as real
+failures on CI until the core recovery protocol is fixed; the original
+regression job is separate and still checks normal behavior.
