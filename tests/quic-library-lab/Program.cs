@@ -40,7 +40,7 @@ if (args[0]=="server")
 }
 else
 {
-    using var cert=X509Certificate2.CreateFromPemFile("cert.pem");
+    using var cert=X509Certificate2.CreateFromPemFile("cert.pem","key.pem");
     var hs=Stopwatch.StartNew();
     await using var conn=await QuicConnection.ConnectAsync(new QuicClientConnectionOptions {
         RemoteEndPoint=new IPEndPoint(IPAddress.Parse("192.0.2.2"),19000),
