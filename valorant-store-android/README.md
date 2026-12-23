@@ -1,4 +1,4 @@
-# VAL DASH 2.5.0
+# VAL DASH 2.6.0
 
 Unofficial Android VALORANT companion (Kotlin, Android 26+, target 35).
 
@@ -19,9 +19,15 @@ Unofficial Android VALORANT companion (Kotlin, Android 26+, target 35).
 * Debug APK only; real-device login and UI acceptance testing are required.
 
 ## Build
-From repository root: `gradle -p valorant-store-android --no-daemon assembleDebug` (JDK 17, Gradle 8.9, SDK 35); GitHub Actions workflow `build-valorant-apk.yml` uploads `valdash-2-5-0-debug-apk`.
+From repository root: `gradle -p valorant-store-android --no-daemon assembleDebug` (JDK 17, Gradle 8.9, SDK 35); GitHub Actions workflow `build-valorant-apk.yml` uploads `valdash-2-6-0-debug-apk`.
 
 ## 2.5.0 account data experiment
 - Opt-in read-only snapshot after store login, scoped to the current account. Owned cosmetics (six categories), equipped gear, account level, ten recent competitive updates and completed personal match statistics. Public metadata maps item IDs, agents, maps, tiers to display names. Per-feature failure states and cancellation; logout/account switch clears snapshot.
 - Uses the existing client/session request infrastructure unchanged; no new login identity, retry on access denial, or game state mutations. Unauthorized, forbidden or rate-limited additional requests stop. No new stored credentials. Separate from local manual records.
 - Community-documented endpoints, not an officially supported or approved third-party API. Live access has not been verified; it can fail or change. User consent is required separately. Only completed own-match rows are retained.
+
+## 2.6.0 loadout and match history
+- Own-account loadout read uses personalization v3, parses ActiveExpressions spray IDs and retains legacy v2 response shape compatibility.
+- Two independently fetched recent history windows: all queues (10) and competitive (10). Merge competitive RR updates by match ID, request each distinct completed match's details once (maximum 20), and retain only current player's statistics and aggregate team outcome.
+- Korean mode labels, map/agent, K/D/A, win/loss/draw, own/opponent team score and RR. Separate per-match detail error so partial results are not presented as confirmed statistics. Individual modes without a team score remain unscored.
+- Unit fixtures cover v3 expressions, history filtering, RR merge, match score and identity checks, draws and unscored modes. No live server test or new authorization method.

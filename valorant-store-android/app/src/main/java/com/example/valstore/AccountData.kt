@@ -10,13 +10,16 @@ data class EquippedGear(val guns: List<EquippedGun>, val sprays: List<String>, v
 data class RankedMatch(
     val id: String, val mapId: String, val start: Long?, val tier: Int?, val rr: Int?,
     val delta: Int?, val agent: String = "", val kills: Int? = null, val deaths: Int? = null,
-    val assists: Int? = null, val result: String? = null
+    val assists: Int? = null, val result: String? = null,
+    val queue: String = "competitive", val ownRounds: Int? = null,
+    val opponentRounds: Int? = null, val detailError: String? = null
 )
 data class AccountData(
     val owned: Map<String, AccountField<Set<String>>> = emptyMap(),
     val gear: AccountField<EquippedGear> = AccountField(),
     val ranked: AccountField<List<RankedMatch>> = AccountField(),
-    val detailNote: String? = null
+    val detailNote: String? = null,
+    val allMatches: AccountField<List<RankedMatch>> = AccountField()
 )
 
 object AccountParser {
@@ -44,10 +47,15 @@ object AccountParser {
     fun gear(root: JSONObject, expected: String): EquippedGear {
         owner(root, expected)
         val identity = root.getJSONObject("Identity")
+        val sprays = if (root.has("ActiveExpressions")) {
+            root.getJSONArray("ActiveExpressions").objects().filter {
+                it.string("TypeID").equals("d5f120f8-ff8c-4aac-92ea-f2b5acbe9475", true)
+            }.map { it.string("AssetID") }
+        } else root.getJSONArray("Sprays").objects().map { it.string("SprayID") }
         return EquippedGear(root.getJSONArray("Guns").objects().map {
             EquippedGun(it.string("ID"), it.string("SkinID"), it.string("SkinLevelID"), it.string("ChromaID"),
                 it.string("CharmID").ifBlank { it.string("CharmLevelID") })
-        }, root.getJSONArray("Sprays").objects().map { it.string("SprayID") }.filter(String::isNotBlank),
+        }, sprays.filter(String::isNotBlank),
             identity.string("PlayerCardID"), identity.string("PlayerTitleID"), identity.intOrNull("AccountLevel"))
     }
     fun ranked(root: JSONObject, expected: String): List<RankedMatch> {
@@ -57,21 +65,57 @@ object AccountParser {
                 it.intOrNull("TierAfterUpdate"), it.intOrNull("RankedRatingAfterUpdate"), it.intOrNull("RankedRatingEarned"))
         }.filter { it.id.isNotBlank() }.distinctBy { it.id }.sortedByDescending { it.start ?: 0L }.take(10)
     }
+    fun history(root: JSONObject, expected: String, queue: String? = null): List<RankedMatch> {
+        owner(root, expected)
+        return root.getJSONArray("History").objects().map {
+            RankedMatch(it.string("MatchID"), "", it.optString("GameStartTime").toLongOrNull(),
+                null, null, null, queue = it.string("QueueID"))
+        }.filter { it.id.isNotBlank() && (queue == null || it.queue.equals(queue, true)) }
+            .distinctBy { it.id.lowercase(Locale.ROOT) }.sortedByDescending { it.start ?: 0L }.take(10)
+    }
+    /** Attach RR data only when the same match ID was returned for the current account. */
+    fun mergeRanked(history: List<RankedMatch>, updates: List<RankedMatch>): List<RankedMatch> {
+        val byId = updates.associateBy { it.id.lowercase(Locale.ROOT) }
+        return history.map { match ->
+            val update = byId[match.id.lowercase(Locale.ROOT)]
+            if (!match.queue.equals("competitive", true) || update == null) match
+            else match.copy(mapId = match.mapId.ifBlank { update.mapId }, tier = update.tier,
+                rr = update.rr, delta = update.delta, start = match.start ?: update.start)
+        }
+    }
     fun detail(match: RankedMatch, root: JSONObject, expected: String): RankedMatch {
         val info = root.getJSONObject("matchInfo")
+        val queue = info.string("queueID")
+        // Details are only queried for IDs from this player's own history.
         require(info.string("matchId").equals(match.id, true) && info.optBoolean("isCompleted") &&
-            info.string("queueID").equals("competitive", true)) { "완료된 경쟁전 정보가 아닙니다." }
+            (match.queue.isBlank() || match.queue.equals(queue, true))) { "경기 정보 불일치 또는 미완료" }
         val me = root.getJSONArray("players").objects().firstOrNull { it.string("subject").equals(expected, true) }
             ?: error("본인의 경기 정보가 없습니다.")
         val stats = me.optJSONObject("stats")
-        val team = root.optJSONArray("teams").objects().firstOrNull { it.string("teamId") == me.string("teamId") }
+        val teams = root.optJSONArray("teams").objects()
+        val teamId = me.string("teamId")
+        val team = teams.firstOrNull { teamId.isNotBlank() && it.string("teamId").equals(teamId, true) }
+        val opponent = if (teams.size == 2 && team != null)
+            teams.firstOrNull { !it.string("teamId").equals(teamId, true) } else null
+        val pointsMode = queue.equals("hurm", true) || queue.equals("teamdeathmatch", true)
+        val ownScore = team?.intOrNull(if (pointsMode) "numPoints" else "roundsWon")
+        val otherScore = opponent?.intOrNull(if (pointsMode) "numPoints" else "roundsWon")
         val result = when {
-            info.string("completionState") == "VoteDraw" -> "무승부"
-            team?.has("won") == true && !team.isNull("won") -> if (team.optBoolean("won")) "승리" else "패배"
+            info.string("completionState").equals("VoteDraw", true) -> "무승부"
+            team?.has("won") == true && !team.isNull("won") && team.optBoolean("won") -> "승리"
+            team?.has("won") == true && !team.isNull("won") && opponent?.has("won") == true &&
+                !opponent.isNull("won") && opponent.optBoolean("won") -> "패배"
+            team?.has("won") == true && !team.isNull("won") && opponent?.has("won") == true &&
+                !opponent.isNull("won") && !team.optBoolean("won") && !opponent.optBoolean("won") &&
+                ownScore != null && ownScore == otherScore && ownScore > 0 -> "무승부"
             else -> null
         }
-        return match.copy(agent = me.string("characterId"), kills = stats?.intOrNull("kills"),
-            deaths = stats?.intOrNull("deaths"), assists = stats?.intOrNull("assists"), result = result)
+        return match.copy(mapId = info.string("mapId").ifBlank { match.mapId },
+            start = info.optString("gameStartMillis").toLongOrNull() ?: match.start,
+            queue = queue.ifBlank { match.queue }, agent = me.string("characterId"), kills = stats?.intOrNull("kills"),
+            deaths = stats?.intOrNull("deaths"), assists = stats?.intOrNull("assists"), result = result,
+            ownRounds = if (opponent != null) ownScore else null,
+            opponentRounds = if (opponent != null) otherScore else null, detailError = null)
     }
 }
 

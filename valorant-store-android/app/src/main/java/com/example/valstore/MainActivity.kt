@@ -40,6 +40,7 @@ class MainActivity : AppCompatActivity() {
     private var accountJob: Job? = null
     private var accountLoading = false
     private var accountError = ""
+    private var matchFilter = "전체"
     private val accountPrefs by lazy { getSharedPreferences("account_options", MODE_PRIVATE) }
     private val autoAccount get() = accountPrefs.getBoolean("read_account_details", false)
     private var endAt = 0L
@@ -76,7 +77,7 @@ class MainActivity : AppCompatActivity() {
         val root = column().apply { setBackgroundColor(bg); fitsSystemWindows = true }
         val head = row().apply { setPadding(dp(18), dp(12), dp(18), dp(8)) }
         head.addView(label("VAL DASH", 24f, accent, true), LinearLayout.LayoutParams(0, -2, 1f))
-        head.addView(label("2.5.0", 12f, muted))
+        head.addView(label("2.6.0", 12f, muted))
         root.addView(head)
         val scroll = ScrollView(this).apply { isFillViewport = true }
         body = column().apply { setPadding(dp(16), dp(6), dp(16), dp(18)) }
@@ -210,7 +211,7 @@ class MainActivity : AppCompatActivity() {
         if (pending) return
         if (!accountPrefs.contains("read_account_details")) {
             AlertDialog.Builder(this).setTitle("계정 상세 정보 조회")
-                .setMessage("로그인한 본인 계정의 보유 아이템, 장착 장비와 최근 경쟁전 기록을 자동 조회할까요? 비공식 읽기 전용 기능이며 서버에서 거부할 수 있습니다. 토큰은 저장하지 않습니다.")
+                .setMessage("로그인한 본인 계정의 보유 아이템, 장착 장비와 최근 전체·경쟁전 기록을 자동 조회할까요? 비공식 읽기 전용 기능이며 서버에서 거부할 수 있습니다. 토큰은 저장하지 않습니다.")
                 .setNegativeButton("상점만 조회") { _, _ ->
                     accountPrefs.edit().putBoolean("read_account_details", false).apply(); startLogin(switch)
                 }.setPositiveButton("동의 · 자동 조회") { _, _ ->
@@ -437,7 +438,7 @@ class MainActivity : AppCompatActivity() {
                 clearAccountData(); render()
             } else {
                 AlertDialog.Builder(this).setTitle("계정 상세 자동 조회")
-                    .setMessage("본인 계정의 보유 아이템, 장착 장비, 최근 경쟁전 기록을 조회합니다. 서버의 비공식 읽기 전용 기능으로, 조회 실패 시 상점 기능은 유지됩니다.")
+                    .setMessage("본인 계정의 보유 아이템, 장착 장비, 최근 전체·경쟁전 기록을 조회합니다. 서버의 비공식 읽기 전용 기능으로, 조회 실패 시 상점 기능은 유지됩니다.")
                     .setNegativeButton("취소", null).setPositiveButton("동의") { _, _ ->
                         accountPrefs.edit().putBoolean("read_account_details", true).apply()
                         startLogin(false)
@@ -465,35 +466,77 @@ class MainActivity : AppCompatActivity() {
             c.block(button("현재 장착 장비 보기") { showGear(gear) })
         } else c.addView(label("장착 장비 · 조회 실패 (${data.gear.error ?: "정보 없음"})", 13f, accent))
         val ranked = data.ranked.value
-        if (ranked == null) c.addView(label("경쟁전 · 조회 실패 (${data.ranked.error ?: "정보 없음"})", 13f, accent))
-        else {
-            c.addView(label("최근 경쟁전 ${ranked.size}경기", 18f, ink, true))
-            ranked.firstOrNull()?.let {
-                c.addView(label("최근 경기 종료 기준 ${accountMetadata.tier(it.tier)} · ${it.rr?.toString() ?: "—"} RR", 16f, gold, true))
-            }
-            val completed = ranked.filter { it.result == "승리" || it.result == "패배" }
+        c.addView(label("최근 전적", 20f, ink, true))
+        ranked?.firstOrNull { it.rr != null || it.tier != null }?.let {
+            c.addView(label("최근 RR 확인 경기 · ${accountMetadata.tier(it.tier)} · ${it.rr?.toString() ?: "—"} RR", 15f, gold, true))
+        }
+        val filters = row()
+        listOf("전체", "경쟁전").forEach { filter ->
+            filters.addView(button(filter, matchFilter == filter) { matchFilter = filter; render() },
+                LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        c.block(filters)
+        val selected = if (matchFilter == "경쟁전") data.ranked else data.allMatches
+        val rows = selected.value
+        if (rows == null) {
+            c.addView(label("$matchFilter 전적 조회 실패 (${selected.error ?: "정보 없음"})", 13f, accent))
+        } else {
+            c.addView(label("최근 $matchFilter ${rows.size}경기", 14f, muted, true))
+            val completed = rows.filter { it.result == "승리" || it.result == "패배" }
             if (completed.isNotEmpty()) {
                 val wins = completed.count { it.result == "승리" }
-                c.addView(label("상세 확인 ${completed.size}경기 · 승률 " + String.format(Locale.US, "%.1f%%", wins * 100.0 / completed.size), 14f))
+                c.addView(label("승패 확인 ${completed.size}경기 · ${wins}승 ${completed.size-wins}패 · 승률 " +
+                    String.format(Locale.US, "%.1f%%", wins * 100.0 / completed.size), 14f))
             }
-            val kdRows = ranked.filter { it.kills != null && it.deaths != null }
+            val kdRows = rows.filter { it.kills != null && it.deaths != null }
             val ds = kdRows.sumOf { it.deaths ?: 0 }
-            if (ds > 0) c.addView(label("상세 확인 ${kdRows.size}경기 · K/D " + String.format(Locale.US, "%.2f", kdRows.sumOf { it.kills ?: 0 }.toDouble() / ds), 14f))
-            ranked.forEach { match ->
-                val line = card(Color.rgb(53, 70, 89))
+            if (ds > 0) c.addView(label("상세 확인 ${kdRows.size}경기 · K/D " +
+                String.format(Locale.US, "%.2f", kdRows.sumOf { it.kills ?: 0 }.toDouble() / ds), 14f))
+            rows.forEach { match ->
+                val statusColor = when (match.result) {
+                    "승리" -> Color.rgb(110, 215, 175)
+                    "패배" -> accent
+                    "무승부" -> gold
+                    else -> muted
+                }
+                val line = card(statusColor)
                 val map = accountMetadata.maps[match.mapId.lowercase()] ?: "맵 미확인"
                 val agent = accountMetadata.agents[match.agent.lowercase()] ?: "요원 미확인"
-                val rr = match.delta?.let { if (it >= 0) "+$it" else it.toString() } ?: "—"
-                line.addView(label("$map · ${match.result ?: "결과 미확인"} · $rr RR", 15f, ink, true))
-                line.addView(label("$agent · ${match.kills ?: "—"}/${match.deaths ?: "—"}/${match.assists ?: "—"}", 13f))
+                val score = if (match.ownRounds != null && match.opponentRounds != null)
+                    "${match.ownRounds} : ${match.opponentRounds}" else "—"
+                val top = row()
+                top.addView(label("${queueName(match.queue)} · $map", 15f, ink, true),
+                    LinearLayout.LayoutParams(0, -2, 1f))
+                top.addView(label(match.result ?: "결과 미확인", 14f, statusColor, true))
+                line.addView(top)
+                line.addView(label(score, 25f, statusColor, true))
+                line.addView(label("$agent · K / D / A   ${match.kills ?: "—"} / ${match.deaths ?: "—"} / ${match.assists ?: "—"}", 14f))
+                if (match.queue.equals("competitive", true)) {
+                    val rr = match.delta?.let { if (it >= 0) "+$it" else it.toString() } ?: "—"
+                    line.addView(label("${accountMetadata.tier(match.tier)} · $rr RR · 종료 시 ${match.rr ?: "—"} RR", 13f, gold))
+                }
                 line.addView(label(match.start?.let { DateFormat.getDateTimeInstance().format(Date(it)) } ?: "시간 미확인", 12f, muted))
+                match.detailError?.let { line.addView(label("상세 조회 실패: $it", 12f, accent)) }
                 c.block(line)
             }
-            data.detailNote?.let { c.addView(label(it, 13f, accent)) }
-            if (ranked.isEmpty()) c.addView(label("최근 경쟁전 기록 없음", 13f, muted))
+            if (rows.isEmpty()) c.addView(label("최근 경기 기록 없음", 13f, muted))
         }
+        data.detailNote?.let { c.addView(label(it, 13f, accent)) }
+        c.addView(label("스코어는 내 팀 : 상대 팀 순서입니다. 팀 스코어가 없는 모드는 — 표시합니다. 승률은 승패 확인 경기만 계산합니다.", 12f, muted))
         c.addView(label("조회 결과는 이번 로그인 세션의 스냅샷입니다. 로컬 기록과 분리되며 실제 장착을 변경하지 않습니다.", 12f, muted))
         body.block(c)
+    }
+    private fun queueName(queue: String): String = when (queue.lowercase()) {
+        "competitive" -> "경쟁전"
+        "unrated" -> "일반전"
+        "swiftplay" -> "신속플레이"
+        "spikerush" -> "스파이크 돌격"
+        "deathmatch" -> "데스매치"
+        "hurm", "teamdeathmatch" -> "팀 데스매치"
+        "escalation", "ggteam" -> "격화"
+        "premier" -> "프리미어"
+        "" -> "기타 모드"
+        else -> queue
     }
     private fun showOwned(category: String, ids: Set<String>) {
         val root = column().apply { setPadding(dp(12), dp(4), dp(12), dp(8)) }

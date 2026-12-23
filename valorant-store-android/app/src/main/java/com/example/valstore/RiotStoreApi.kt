@@ -352,17 +352,40 @@ object RiotStoreApi {
         val owned = categories.mapValues { (_, id) ->
             field { AccountParser.owned(get("store/v1/entitlements/$uid/$id"), id) }
         }
-        val gear = field { AccountParser.gear(get("personalization/v2/players/$uid/playerloadout"), uid) }
-        var detailNote: String? = null
-        val ranked = field {
-            AccountParser.ranked(get("mmr/v1/players/$uid/competitiveupdates?queue=competitive"), uid)
-                .map { match ->
-                    if (blocked != null || !runCatching { java.util.UUID.fromString(match.id).toString().equals(match.id, true) }.getOrDefault(false)) match
-                    else try { AccountParser.detail(match, get("match-details/v1/matches/${match.id}"), uid) }
-                    catch (e: Exception) { detailNote = "일부 상세 전적 조회 실패"; match }
-                }
+        val gear = field { AccountParser.gear(get("personalization/v3/players/$uid/playerloadout"), uid) }
+        val updates = field { AccountParser.ranked(get("mmr/v1/players/$uid/competitiveupdates?queue=competitive"), uid) }
+        val all = field { AccountParser.history(get("match-history/v1/history/$uid?startIndex=0&endIndex=10"), uid) }
+        val competitive = field { AccountParser.history(get("match-history/v1/history/$uid?startIndex=0&endIndex=10&queue=competitive"), uid, "competitive") }
+        val rrRows = updates.value.orEmpty()
+        val allRows = all.value?.let { AccountParser.mergeRanked(it, rrRows) }
+        val rankedRows = competitive.value?.let { AccountParser.mergeRanked(it, rrRows) } ?: updates.value
+        val details = mutableMapOf<String, RankedMatch>()
+        // Bound to at most 20 distinct historical games. Do not fetch twice if a game appears in both lists.
+        (allRows.orEmpty() + rankedRows.orEmpty()).distinctBy { it.id.lowercase() }.take(20).forEach { match ->
+            val key = match.id.lowercase()
+            // The competitive list can have richer RR information than an all-queue row; merge that below.
+            details[key] = if (!active() || blocked != null) match.copy(detailError = blocked ?: "조회 취소")
+            else if (!runCatching { java.util.UUID.fromString(match.id).toString().equals(match.id, true) }.getOrDefault(false)) {
+                match.copy(detailError = "경기 ID 확인 실패")
+            } else try {
+                AccountParser.detail(match, get("match-details/v1/matches/${match.id}"), uid)
+            } catch (e: Exception) {
+                match.copy(detailError = if (e is RiotApiException) e.message else "경기 응답 형식 또는 연결 오류")
+            }
         }
-        return AccountData(owned, gear, ranked, detailNote)
+        fun mergeDetails(rows: List<RankedMatch>?): List<RankedMatch>? = rows?.map { match ->
+            details[match.id.lowercase()]?.copy(tier = match.tier, rr = match.rr, delta = match.delta) ?: match
+        }
+        val note = buildList {
+            if (updates.error != null) add("RR 조회 실패: ${updates.error}")
+            if (competitive.error != null && updates.value != null) add("경쟁전 목록 조회 실패 · RR 기록으로 대체")
+        }.joinToString(" · ").ifBlank { null }
+        return AccountData(
+            owned = owned, gear = gear,
+            ranked = AccountField(mergeDetails(rankedRows), if (rankedRows == null) competitive.error ?: updates.error else null),
+            detailNote = note,
+            allMatches = AccountField(mergeDetails(allRows), all.error)
+        )
     }
 
     // ------------------------------------------------------------------
