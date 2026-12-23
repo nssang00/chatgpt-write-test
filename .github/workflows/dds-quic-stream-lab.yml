@@ -1,0 +1,68 @@
+name: DDS QUIC stream implementation comparison
+on:
+  push:
+    branches: [test/wan-netem-lab]
+    paths:
+      - '.github/workflows/dds-quic-stream-lab.yml'
+      - 'tests/quic-dds-lab/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [quic-stream, msquic-stream]
+        trial: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-dotnet@v4
+        if: matrix.mode == 'msquic-stream'
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install benchmark dependencies
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --only-binary=:all: cyclonedds aioquic==1.10.0
+          mkdir -p results
+          .venv/bin/pip freeze | tee results/versions.txt
+          .venv/bin/python -m py_compile tests/quic-dds-lab/*.py
+          if [[ "$MODE" == msquic-stream ]]; then
+            curl -fsSLo /tmp/packages-microsoft-prod.deb https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb
+            sudo dpkg -i /tmp/packages-microsoft-prod.deb
+            sudo apt-get update -qq
+            sudo apt-get install -y libmsquic
+            dpkg-query -W libmsquic >> results/versions.txt
+            dotnet --info >> results/versions.txt
+            dotnet build tests/quic-dds-lab/Bridge.csproj -c Release -o bridge-out
+          fi
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout key.pem -out cert.pem
+      - name: Run synthetic message trial
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          sudo env DOTNET_BIN="$(command -v dotnet || true)" "$PWD/.venv/bin/python" tests/quic-dds-lab/run.py "$MODE"
+      - name: Show result
+        if: always()
+        run: |
+          if [ -f results/summary.json ]; then
+            cat results/summary.json
+            cat results/summary.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+          for x in results/*.log; do if [ -f "$x" ]; then echo "$x"; tail -40 "$x"; fi; done
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dds-quic-${{ matrix.mode }}-${{ matrix.trial }}
+          path: results/
+          if-no-files-found: warn
+          retention-days: 14
