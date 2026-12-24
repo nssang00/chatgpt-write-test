@@ -137,7 +137,7 @@ public class MainActivity extends Activity {
         if(!online&&mode!=0)return;
         List<Merchant> data=online?apiRows:csvRows;String q=search.getText().toString().trim().toLowerCase(Locale.ROOT),cat=currentCategory();displayed.clear();
         for(Merchant m:data){if(!cat.equals("전체 업종")&&!cat.equals(m.category))continue;if(!q.isEmpty()&&!((m.name+" "+m.addr).toLowerCase(Locale.ROOT).contains(q)))continue;displayed.add(m);}
-        if(mode==1){if(location==null){displayed.clear();status.setText("현재 위치를 먼저 확인하세요.");renderRows();return;}Iterator<Merchant> it=displayed.iterator();while(it.hasNext()){Merchant m=it.next();if(!m.hasCoords()){it.remove();continue;}float[] dis=new float[1];Location.distanceBetween(location.getLatitude(),location.getLongitude(),m.lat,m.lng,dis);m.distance=dis[0];}Collections.sort(displayed,Comparator.comparingDouble(m->m.distance));}
+        if(mode==1){if(location==null){displayed.clear();status.setText("현재 위치를 먼저 확인하세요.");renderRows();return;}Iterator<Merchant> it=displayed.iterator();while(it.hasNext()){Merchant m=it.next();if(!m.hasCoords()){it.remove();continue;}float[] dis=new float[1];Location.distanceBetween(location.getLatitude(),location.getLongitude(),m.lat,m.lng,dis);m.distance=dis[0];}Collections.sort(displayed,(a,b)->Double.compare(a.distance,b.distance));}
         limit=60;render();
     }
     private void fetch(){final int requestedMode=mode,seq=++serial;final String form;
