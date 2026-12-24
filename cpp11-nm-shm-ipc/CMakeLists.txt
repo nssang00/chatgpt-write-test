@@ -53,6 +53,8 @@ set(IPC_TESTS
   test_bounded_resources
   test_typed_api
   test_typed_process
+  test_threaded_churn
+  test_mixed_crash_load
 )
 
 foreach(t ${IPC_TESTS})
@@ -96,6 +98,7 @@ endif()
 
 set(IPC_FAULT_POINTS
   init_before_ready
+  init_object_created
   pub_slot_claimed
   sub_slot_claimed
   pub_mask_set
@@ -109,6 +112,10 @@ set(IPC_FAULT_POINTS
   repeated_restart
   repeated_sub_restart
   repeated_publish_crash_exhaustion
+  recovery_crash
+  reclaim_crash
+  automatic_repair
+  automatic_pool_reclaim
 )
 foreach(point ${IPC_FAULT_POINTS})
   add_test(NAME fault_${point} COMMAND test_fault_injection ${point})

@@ -75,9 +75,13 @@ int child_main(const std::string& name, const std::string& point,
                const std::string& go) {
   stop_point = point;
   reached_file = marker;
-  if (point == "init_before_ready") {
+  if (point == "init_before_ready" || point == "init_object_created") {
     Channel admin;
     REQUIRE(admin.open(name, shm_ipc::ChannelOptions(pool_size, sizeof(Msg), depth)));
+  } else if (point == "repair_publish_rebuilt" || point == "reclaim_reader_cleared") {
+    Channel admin;
+    REQUIRE(admin.open(name));
+    admin.reclaim_dead_peers();
   } else if (point.compare(0, 4, "pub_") == 0) {
     ipc::Publisher<Msg> pub;
     REQUIRE(pub.open(name, depth));
@@ -125,7 +129,7 @@ int run_case(const std::string& exe, const std::string& point) {
   const std::string name = unique_channel("fault_" + point);
   Cleanup cleanup(name);
 
-  if (point == "init_before_ready") {
+  if (point == "init_before_ready" || point == "init_object_created") {
     Child child(exe, name, point);
     REQUIRE(child.kill_at_point());
   }
@@ -197,7 +201,70 @@ int run_case(const std::string& exe, const std::string& point) {
     return g_failures ? 1 : 0;
   }
 
-  if (point != "init_before_ready") {
+  if (point == "recovery_crash") {
+    // Existing committed entries must not be lost when repair itself dies.
+    REQUIRE(survivor.publish(message(0)).delivered == 2);
+    {
+      Child child(exe, name, "pub_first_enqueued");
+      REQUIRE(child.kill_at_point());
+    }
+    {
+      Child reclaimer(exe, name, "repair_publish_rebuilt");
+      REQUIRE(reclaimer.kill_at_point());
+    }
+    REQUIRE(admin.reclaim_dead_peers().dead_publishers == 1);
+    REQUIRE(receive_exact(first, 0, "first earlier"));
+    REQUIRE(receive_exact(first, 1, "first committed"));
+    REQUIRE(receive_exact(second, 0, "second earlier"));
+    REQUIRE(survivor.publish(message(2)).delivered == 2);
+    REQUIRE(receive_exact(first, 2, "first survivor"));
+    REQUIRE(receive_exact(second, 2, "second survivor"));
+    verify_pool(admin);
+    return g_failures ? 1 : 0;
+  }
+  if (point == "reclaim_crash") {
+    {
+      Child child(exe, name, "sub_dequeue_reserved");
+      REQUIRE(wait_for_marker(child.ready, 10000));
+      REQUIRE(survivor.publish(message(1)).delivered == 3);
+      REQUIRE(receive_exact(first, 1, "first"));
+      REQUIRE(receive_exact(second, 1, "second"));
+      write_marker(child.go);
+      REQUIRE(child.kill_at_point());
+    }
+    {
+      Child reclaimer(exe, name, "reclaim_reader_cleared");
+      REQUIRE(reclaimer.kill_at_point());
+    }
+    REQUIRE(admin.reclaim_dead_peers().dead_subscribers == 1);
+    REQUIRE(survivor.publish(message(2)).delivered == 2);
+    REQUIRE(receive_exact(first, 2, "first survivor"));
+    REQUIRE(receive_exact(second, 2, "second survivor"));
+    verify_pool(admin);
+    return g_failures ? 1 : 0;
+  }
+  if (point == "automatic_repair" || point == "automatic_pool_reclaim") {
+    if (point == "automatic_repair") {
+      Child child(exe, name, "pub_ring_reserved");
+      REQUIRE(child.kill_at_point());
+    } else {
+      // No explicit reclaim: saturate the pool with dead LOANED chunks.
+      for (uint32_t i = 0; i < pool_size; ++i) {
+        Child child(exe, name, "pub_mask_set");
+        REQUIRE(child.kill_at_point());
+      }
+      REQUIRE(admin.stats().free_chunks == 0);
+    }
+    REQUIRE(survivor.publish(message(2)).delivered == 2);
+    REQUIRE(receive_exact(first, 2, "first survivor"));
+    REQUIRE(receive_exact(second, 2, "second survivor"));
+    verify_pool(admin);
+    if (point == "automatic_pool_reclaim")
+      CHECK(admin.stats().active_publishers == 1);
+    return g_failures ? 1 : 0;
+  }
+
+  if (point != "init_before_ready" && point != "init_object_created") {
     Child child(exe, name, point);
     const bool subscriber = point.compare(0, 4, "sub_") == 0;
     if (subscriber && point != "sub_slot_claimed") {

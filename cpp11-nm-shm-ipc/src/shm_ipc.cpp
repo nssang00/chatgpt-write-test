@@ -13,14 +13,11 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <memory>
+#include <new>
+#include <exception>
 
-// Test-only fault injection. The shipping nmipc target has no hooks.
-#ifdef NMIPC_TEST_FAULTS
-extern void nmipc_test_fault(const char* point);
-#define NMIPC_FAULT(point) ::nmipc_test_fault(point)
-#else
-#define NMIPC_FAULT(point) ((void)0)
-#endif
+#include "fault_hook.hpp"
 
 namespace shm_ipc {
 
@@ -90,6 +87,24 @@ uint32_t popcount64(uint64_t v) {
 // process, and a Win32 mutex wait from the owning thread is not a liveness
 // probe either).
 // ---------------------------------------------------------------------------
+// Same named channel also needs process-local exclusion because POSIX record
+// locks belong to a process, not a thread. Weak entries do not retain locks.
+std::shared_ptr<std::mutex> local_lock_for(const std::string& name) {
+  static std::mutex map_lock;
+  static std::map<std::string, std::weak_ptr<std::mutex> > locks;
+  std::lock_guard<std::mutex> guard(map_lock);
+  for (auto it = locks.begin(); it != locks.end();) {
+    if (it->second.expired()) it = locks.erase(it);
+    else ++it;
+  }
+  auto result = locks[name].lock();
+  if (!result) {
+    result = std::make_shared<std::mutex>();
+    locks[name] = result;
+  }
+  return result;
+}
+
 struct OwnedMasks {
   uint64_t pub_mask;
   uint64_t sub_mask;
@@ -145,6 +160,8 @@ struct ChannelImpl {
   ChannelOptions options;
   Layout layout;
   os::SharedMemory seg;
+  os::InitLock metadata_lock;
+  std::shared_ptr<std::mutex> local_lock;
   ShmHeader* hdr;
   uint8_t* bytes;
 
@@ -192,7 +209,8 @@ void reset_ring(ChannelImpl* im, uint32_t sub_slot) {
 void init_fresh_segment(ChannelImpl* im, const Layout& l,
                         const ChannelOptions& o) {
   std::memset(im->bytes, 0, static_cast<size_t>(l.total_size));
-  ShmHeader* h = im->hdr;
+  ShmHeader* h = ::new (static_cast<void*>(im->hdr)) ShmHeader;
+  h->init_state.store(kInitUninitialized, std::memory_order_relaxed);
 
   // Atomic CAS initialization: uninitialized -> initializing.
   uint32_t expected = kInitUninitialized;
@@ -219,7 +237,10 @@ void init_fresh_segment(ChannelImpl* im, const Layout& l,
   h->chunk_hint.store(0, std::memory_order_relaxed);
   h->pub_slot_hint.store(0, std::memory_order_relaxed);
   h->sub_slot_hint.store(0, std::memory_order_relaxed);
-  h->reserved0.store(0, std::memory_order_relaxed);
+  h->dirty.store(0, kSC);
+  h->pending_publish.store(kInvalidChunk, kSC);
+  h->pending_dequeue_slot.store(kInvalidSlot, kSC);
+  h->pending_dequeue_pos.store(0, kSC);
   h->publish_seq.store(0, std::memory_order_relaxed);
   h->reclaim_rounds.store(0, std::memory_order_relaxed);
 
@@ -232,7 +253,7 @@ void init_fresh_segment(ChannelImpl* im, const Layout& l,
                           std::memory_order_relaxed);
   }
   for (uint32_t c = 0; c < o.num_chunks; ++c) {
-    ChunkDesc* d = im->chunk_desc(c);
+    ChunkDesc* d = ::new (static_cast<void*>(im->chunk_desc(c))) ChunkDesc;
     d->state_owner.store(detail::pack_chunk(kChunkFree, kOwnerNone),
                          std::memory_order_relaxed);
     d->reader_mask.store(0, std::memory_order_relaxed);
@@ -240,6 +261,9 @@ void init_fresh_segment(ChannelImpl* im, const Layout& l,
     d->sequence.store(0, std::memory_order_relaxed);
   }
   for (uint32_t s = 0; s < kMaxSubscribers; ++s) {
+    ::new (static_cast<void*>(im->ring_meta(s))) RingMeta;
+    for (uint32_t j = 0; j < o.ring_capacity; ++j)
+      ::new (static_cast<void*>(im->ring_cells(s) + j)) RingCell;
     reset_ring(im, s);
   }
 
@@ -257,6 +281,8 @@ bool open_channel(ChannelImpl* im, const std::string& name,
     return false;
   }
 
+  im->local_lock = local_lock_for(name);
+  std::unique_lock<std::mutex> local(*im->local_lock);
   os::InitLock init_lock;
   std::string err;
   if (!init_lock.lock(name, &err)) {
@@ -266,6 +292,7 @@ bool open_channel(ChannelImpl* im, const std::string& name,
 
   const std::string shm = detail::shm_name_for_channel(name);
   bool attached = false;
+  bool was_ready = false;
 
   if (im->seg.open_existing(shm, &err)) {
     const uint64_t sz = im->seg.size();
@@ -274,7 +301,8 @@ bool open_channel(ChannelImpl* im, const std::string& name,
       const uint32_t magic = h->magic.load(std::memory_order_acquire);
       const uint32_t ver = h->version.load(std::memory_order_acquire);
       const uint32_t ist = h->init_state.load(std::memory_order_acquire);
-      if (magic == kMagic && ver == kVersion && ist == kInitReady) {
+      was_ready = ist == kInitReady;
+      if (magic == kMagic && ver == kVersion && was_ready) {
         ChannelOptions eff;
         eff.num_chunks = h->num_chunks.load(std::memory_order_acquire);
         eff.chunk_size = h->chunk_size.load(std::memory_order_acquire);
@@ -301,8 +329,13 @@ bool open_channel(ChannelImpl* im, const std::string& name,
         }
       }
     }
+    if (!attached && was_ready) {
+      im->seg.close();
+      im->last_error = "incompatible or damaged READY shared memory; stop all peers before destroying it";
+      return false;
+    }
     if (!attached) {
-      // Stale / partially initialized / incompatible segment. Safe to drop it:
+      // Partially initialized segment can be dropped under the init lock:
       // the init lock is held, so no peer is mid-attach, and a READY valid
       // header would have taken the attach path above.
       im->seg.close();
@@ -348,6 +381,7 @@ bool open_channel(ChannelImpl* im, const std::string& name,
 }
 
 void close_channel(ChannelImpl* im) {
+  im->metadata_lock.reset();
   im->seg.close();
   im->hdr = 0;
   im->bytes = 0;
@@ -408,10 +442,107 @@ bool ring_enqueue(ChannelImpl* im, uint32_t sub_slot, uint32_t chunk_idx,
   }
 }
 
+// Repair the only interrupted operation before allowing any other mutation.
+// The kernel releases the metadata lock on process death. All steps below are
+// idempotent, including if the recovering process is killed in turn.
+uint32_t repair_dirty(ChannelImpl* im) {
+  ShmHeader* h = im->hdr;
+  if (h->dirty.load(kSC) == 0) return 0;
+  const uint64_t cap = im->options.ring_capacity;
+  const uint64_t mask = cap - 1;
+  const uint32_t publishing = h->pending_publish.load(kSC);
+  uint32_t freed = 0;
+  if (publishing < im->options.num_chunks) {
+    uint64_t committed = 0;
+    // Only this publish could append a tail; no dequeue or slot reuse can
+    // race with it. Roll back an uncommitted tail and preserve committed ones.
+    for (uint32_t s = 0; s < kMaxSubscribers; ++s) {
+      const uint64_t sv = h->sub_slots[s].load(kSC);
+      if (detail::slot_state(sv) != kSlotActive) continue;
+      RingMeta* rm = im->ring_meta(s);
+      RingCell* cells = im->ring_cells(s);
+      uint64_t tail = rm->enqueue_pos.load(kSC);
+      const uint64_t head = rm->dequeue_pos.load(kSC);
+      if (tail != head) {
+        RingCell& last = cells[(tail - 1) & mask];
+        if (last.seq.load(kSC) != tail) {
+          rm->enqueue_pos.store(--tail, kSC);
+        }
+      }
+      if (tail != head) {
+        RingCell& last = cells[(tail - 1) & mask];
+        if (last.seq.load(kSC) == tail &&
+            last.chunk_idx.load(kSC) == publishing &&
+            last.epoch.load(kSC) == detail::slot_epoch(sv))
+          committed |= (1ULL << s);
+      }
+    }
+    ChunkDesc* d = im->chunk_desc(publishing);
+    if (detail::chunk_state(d->state_owner.load(kSC)) == kChunkPublished)
+      d->reader_mask.store(committed, kSC);
+    // If still LOANED, leave it to the normal dead-owner sweep.
+    NMIPC_FAULT("repair_publish_rebuilt");
+    h->pending_publish.store(kInvalidChunk, kSC);
+  }
+  const uint32_t slot = h->pending_dequeue_slot.load(kSC);
+  if (slot < kMaxSubscribers) {
+    const uint64_t pos = h->pending_dequeue_pos.load(kSC);
+    RingMeta* rm = im->ring_meta(slot);
+    if (rm->dequeue_pos.load(kSC) == pos + 1)
+      im->ring_cells(slot)[pos & mask].seq.store(pos + cap, kSC);
+    h->pending_dequeue_slot.store(kInvalidSlot, kSC);
+  }
+  // A process may have died between clearing the final reader bit and FREE,
+  // or between marking a cancelled loan FREE and clearing its old mask.
+  for (uint32_t c = 0; c < im->options.num_chunks; ++c) {
+    ChunkDesc* d = im->chunk_desc(c);
+    if (detail::chunk_state(d->state_owner.load(kSC)) == kChunkFree)
+      d->reader_mask.store(0, kSC);
+    else if (try_free_published_chunk(im, c))
+      ++freed;
+  }
+  h->dirty.store(0, kSC);
+  return freed;
+}
+
+// One short metadata transaction per public mutator. No payload pointer is
+// accessed while this lock is held. Never nest guards for the same channel.
+class MetadataGuard {
+ public:
+  explicit MetadataGuard(ChannelImpl* im)
+      : im_(im), local_(*im->local_lock), os_(im->metadata_lock), held_(false), repaired_(0) {
+    if (!os_.lock(im->name, &im->last_error)) return;
+    repaired_ = repair_dirty(im);
+    im_->hdr->dirty.store(1, kSC);
+    std::atomic_thread_fence(kSC);
+    held_ = true;
+  }
+  ~MetadataGuard() { finish(); }
+  explicit operator bool() const { return held_; }
+  uint32_t repaired() const { return repaired_; }
+  void finish() {
+    if (!held_) return;
+    if (!std::uncaught_exception()) {
+      im_->hdr->pending_publish.store(kInvalidChunk, kSC);
+      im_->hdr->pending_dequeue_slot.store(kInvalidSlot, kSC);
+      im_->hdr->dirty.store(0, kSC);
+    }
+    os_.unlock();
+    held_ = false;
+    local_.unlock();
+  }
+ private:
+  ChannelImpl* im_;
+  std::unique_lock<std::mutex> local_;
+  os::InitLock& os_;
+  bool held_;
+  uint32_t repaired_;
+};
+
 // ---------------------------------------------------------------------------
-// Reclaim dead peers
+// Reclaim dead peers (caller owns the metadata transaction)
 // ---------------------------------------------------------------------------
-Channel::ReclaimReport reclaim_impl(ChannelImpl* im) {
+Channel::ReclaimReport reclaim_locked(ChannelImpl* im) {
   Channel::ReclaimReport rep;
   if (!im || !im->is_open()) return rep;
   ShmHeader* h = im->hdr;
@@ -485,9 +616,9 @@ Channel::ReclaimReport reclaim_impl(ChannelImpl* im) {
       const uint64_t after = d->reader_mask.fetch_and(~bit, kSC);
       if (!(after & bit)) continue;
       ++rep.cleared_reader_bits;
+      NMIPC_FAULT("reclaim_reader_cleared");
       if ((after & ~bit) == 0) {
-        // Last reader gone: free if the chunk was PUBLISHED. (If LOANED, the
-        // live publisher's post-publish cleanup sees reader_mask == 0.)
+        // Free the final published reference under the metadata lock.
         uint64_t cur = d->state_owner.load(kSC);
         if (detail::chunk_state(cur) == kChunkPublished) {
           if (d->state_owner.compare_exchange_strong(
@@ -510,6 +641,15 @@ Channel::ReclaimReport reclaim_impl(ChannelImpl* im) {
   }
 
   return rep;
+}
+
+Channel::ReclaimReport reclaim_impl(ChannelImpl* im) {
+  if (!im || !im->is_open()) return Channel::ReclaimReport();
+  MetadataGuard transaction(im);
+  if (!transaction) return Channel::ReclaimReport();
+  auto report = reclaim_locked(im);
+  report.freed_published_chunks += transaction.repaired();
+  return report;
 }
 
 Channel::Stats stats_impl(const ChannelImpl* im) {
@@ -627,6 +767,12 @@ bool Publisher::open(const std::string& channel_name,
     return false;
   }
   ChannelImpl* im = &impl_->channel;
+  MetadataGuard transaction(im);
+  if (!transaction) {
+    impl_->last_error = im->last_error;
+    close_channel(im);
+    return false;
+  }
   ShmHeader* h = im->hdr;
   bool registered = false;
 
@@ -666,12 +812,13 @@ bool Publisher::open(const std::string& channel_name,
     }
     if (!registered && attempt == 0) {
       // Pool full: try reclaiming crashed peers once, then retry.
-      reclaim_impl(im);
+      reclaim_locked(im);
     }
   }
 
   if (!registered) {
     impl_->last_error = "no free publisher slot (all 64 busy or unreclaimed)";
+    transaction.finish();
     close_channel(&impl_->channel);
     return false;
   }
@@ -683,32 +830,36 @@ void Publisher::close() {
   if (!impl_) return;
   if (impl_->open) {
     ChannelImpl* im = &impl_->channel;
-    ShmHeader* h = im->hdr;
+    MetadataGuard transaction(im);
+    if (transaction) {
+      ShmHeader* h = im->hdr;
 
-    // Cancel any LOANED chunks still owned by this publisher.
-    for (uint32_t c = 0; c < im->options.num_chunks; ++c) {
-      ChunkDesc* d = im->chunk_desc(c);
-      uint64_t expected = detail::pack_chunk(kChunkLoaned, impl_->token);
-      if (d->state_owner.compare_exchange_strong(
-              expected, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) {
-        d->reader_mask.store(0, std::memory_order_relaxed);
+      // Cancel any LOANED chunks still owned by this publisher.
+      for (uint32_t c = 0; c < im->options.num_chunks; ++c) {
+        ChunkDesc* d = im->chunk_desc(c);
+        uint64_t expected = detail::pack_chunk(kChunkLoaned, impl_->token);
+        if (d->state_owner.compare_exchange_strong(
+                expected, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) {
+          d->reader_mask.store(0, std::memory_order_relaxed);
+        }
       }
-    }
 
-    h->active_pub_mask.fetch_and(~(1ULL << impl_->slot), kSC);
-    uint64_t cur = h->pub_slots[impl_->slot].load(kSC);
-    for (;;) {
-      if (detail::slot_state(cur) != kSlotActive ||
-          detail::slot_epoch(cur) != impl_->epoch) {
-        break;
-      }
-      if (h->pub_slots[impl_->slot].compare_exchange_weak(
-              cur, detail::pack_slot(impl_->epoch, kSlotFree), kSC)) {
-        break;
+      h->active_pub_mask.fetch_and(~(1ULL << impl_->slot), kSC);
+      uint64_t cur = h->pub_slots[impl_->slot].load(kSC);
+      for (;;) {
+        if (detail::slot_state(cur) != kSlotActive ||
+            detail::slot_epoch(cur) != impl_->epoch) {
+          break;
+        }
+        if (h->pub_slots[impl_->slot].compare_exchange_weak(
+                cur, detail::pack_slot(impl_->epoch, kSlotFree), kSC)) {
+          break;
+        }
       }
     }
     registry_remove(im->name, true, impl_->slot);
     impl_->lock.release();
+    transaction.finish();
     close_channel(im);
     impl_->open = false;
   }
@@ -732,22 +883,30 @@ uint32_t Publisher::borrow_sized(uint32_t payload_size) {
   if (!impl_ || !impl_->open) return kInvalidChunk;
   ChannelImpl* im = &impl_->channel;
   if (payload_size > im->options.chunk_size) return kInvalidChunk;
+  MetadataGuard transaction(im);
+  if (!transaction) return kInvalidChunk;
   ShmHeader* h = im->hdr;
   const uint32_t n = im->options.num_chunks;
-  const uint32_t start = h->chunk_hint.fetch_add(1, std::memory_order_relaxed) % n;
-  for (uint32_t k = 0; k < n; ++k) {
-    const uint32_t i = (start + k) % n;
-    ChunkDesc* d = im->chunk_desc(i);
-    uint64_t cur = d->state_owner.load(std::memory_order_relaxed);
-    if (detail::chunk_state(cur) != kChunkFree) continue;
-    if (d->reader_mask.load(std::memory_order_relaxed) != 0) continue;
-    if (d->state_owner.compare_exchange_strong(
-            cur, detail::pack_chunk(kChunkLoaned, impl_->token), kSC)) {
-      d->payload_size.store(payload_size, std::memory_order_relaxed);
-      d->sequence.store(h->publish_seq.fetch_add(1, std::memory_order_relaxed),
-                        std::memory_order_relaxed);
-      return i;
+  const uint32_t hint = h->chunk_hint.fetch_add(1, std::memory_order_relaxed);
+  const uint32_t start = hint % n;
+  // Bounded periodic liveness sweep plus immediate retry on pool exhaustion.
+  if ((hint & 255u) == 255u) reclaim_locked(im);
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    for (uint32_t k = 0; k < n; ++k) {
+      const uint32_t i = (start + k) % n;
+      ChunkDesc* d = im->chunk_desc(i);
+      uint64_t cur = d->state_owner.load(std::memory_order_relaxed);
+      if (detail::chunk_state(cur) != kChunkFree) continue;
+      if (d->reader_mask.load(std::memory_order_relaxed) != 0) continue;
+      if (d->state_owner.compare_exchange_strong(
+              cur, detail::pack_chunk(kChunkLoaned, impl_->token), kSC)) {
+        d->payload_size.store(payload_size, std::memory_order_relaxed);
+        d->sequence.store(h->publish_seq.fetch_add(1, std::memory_order_relaxed),
+                          std::memory_order_relaxed);
+        return i;
+      }
     }
+    if (attempt == 0) reclaim_locked(im);
   }
   return kInvalidChunk;
 }
@@ -766,6 +925,8 @@ bool Publisher::publish(uint32_t chunk_idx, uint32_t payload_size,
   ChannelImpl* im = &impl_->channel;
   if (chunk_idx >= im->options.num_chunks) return false;
   if (payload_size > im->options.chunk_size) return false;
+  MetadataGuard transaction(im);
+  if (!transaction) return false;
 
   ShmHeader* h = im->hdr;
   ChunkDesc* d = im->chunk_desc(chunk_idx);
@@ -773,12 +934,12 @@ bool Publisher::publish(uint32_t chunk_idx, uint32_t payload_size,
       detail::pack_chunk(kChunkLoaned, impl_->token);
   uint64_t cur = d->state_owner.load(kSC);
   if (cur != expected_loaned) return false;
+  h->pending_publish.store(chunk_idx, kSC);
+  std::atomic_thread_fence(kSC);
 
   d->payload_size.store(payload_size, std::memory_order_relaxed);
 
-  // Snapshot currently active subscribers (slot + epoch) under seq_cst so that
-  // concurrent unregister/crash cleanup is ordered with the post-publish
-  // dead-bit sweep below.
+  // Snapshot active subscribers while registration and reclaim are excluded.
   struct Target {
     uint32_t slot;
     uint32_t epoch;
@@ -810,7 +971,7 @@ bool Publisher::publish(uint32_t chunk_idx, uint32_t payload_size,
     return false;
   }
 
-  // LOANED -> PUBLISHED (single ABA-safe CAS; owner token stays in the desc).
+  // The journal identifies this chunk until delivery is complete.
   uint64_t expected = expected_loaned;
   if (!d->state_owner.compare_exchange_strong(
           expected, detail::pack_chunk(kChunkPublished, impl_->token), kSC)) {
@@ -821,7 +982,7 @@ bool Publisher::publish(uint32_t chunk_idx, uint32_t payload_size,
   uint32_t delivered = 0;
   for (uint32_t t = 0; t < nt; ++t) {
     const uint32_t s = targets[t].slot;
-    // Re-validate subscriber slot right before enqueueing.
+    // Slot generation is stable under the metadata lock.
     const uint64_t sv = h->sub_slots[s].load(kSC);
     const bool valid_target = detail::slot_state(sv) == kSlotActive &&
                               detail::slot_epoch(sv) == targets[t].epoch;
@@ -839,8 +1000,7 @@ bool Publisher::publish(uint32_t chunk_idx, uint32_t payload_size,
   }
 
   NMIPC_FAULT("pub_fanout_complete");
-  // Post-publish cleanup: clear bits belonging to subscribers that became
-  // inactive while we were publishing, and free if no readers remain.
+  // Finish reference cleanup before releasing the metadata lock.
   {
     const uint64_t active_now = h->active_sub_mask.load(kSC);
     const uint64_t m = d->reader_mask.load(kSC);
@@ -861,6 +1021,8 @@ void Publisher::cancel(uint32_t chunk_idx) {
   if (!impl_ || !impl_->open) return;
   ChannelImpl* im = &impl_->channel;
   if (chunk_idx >= im->options.num_chunks) return;
+  MetadataGuard transaction(im);
+  if (!transaction) return;
   ChunkDesc* d = im->chunk_desc(chunk_idx);
   uint64_t expected = detail::pack_chunk(kChunkLoaned, impl_->token);
   if (d->state_owner.compare_exchange_strong(
@@ -908,6 +1070,12 @@ bool Subscriber::open(const std::string& channel_name,
     return false;
   }
   ChannelImpl* im = &impl_->channel;
+  MetadataGuard transaction(im);
+  if (!transaction) {
+    impl_->last_error = im->last_error;
+    close_channel(im);
+    return false;
+  }
   ShmHeader* h = im->hdr;
   bool registered = false;
 
@@ -946,12 +1114,13 @@ bool Subscriber::open(const std::string& channel_name,
       break;
     }
     if (!registered && attempt == 0) {
-      reclaim_impl(im);
+      reclaim_locked(im);
     }
   }
 
   if (!registered) {
     impl_->last_error = "no free subscriber slot (all 64 busy or unreclaimed)";
+    transaction.finish();
     close_channel(&impl_->channel);
     return false;
   }
@@ -963,33 +1132,37 @@ void Subscriber::close() {
   if (!impl_) return;
   if (impl_->open) {
     ChannelImpl* im = &impl_->channel;
-    ShmHeader* h = im->hdr;
-    const uint64_t bit = 1ULL << impl_->slot;
+    MetadataGuard transaction(im);
+    if (transaction) {
+      ShmHeader* h = im->hdr;
+      const uint64_t bit = 1ULL << impl_->slot;
 
-    // Stop new deliveries first, then drop our reference from every chunk
-    // (including unread ring entries and currently borrowed chunks).
-    h->active_sub_mask.fetch_and(~bit, kSC);
-    NMIPC_FAULT("sub_close_unadvertised");
-    for (uint32_t c = 0; c < im->options.num_chunks; ++c) {
-      ChunkDesc* d = im->chunk_desc(c);
-      if (d->reader_mask.load(kSC) & bit) {
-        clear_reader_bit_and_maybe_free(im, c, impl_->slot);
+      // Stop new deliveries first, then drop our reference from every chunk
+      // (including unread ring entries and currently borrowed chunks).
+      h->active_sub_mask.fetch_and(~bit, kSC);
+      NMIPC_FAULT("sub_close_unadvertised");
+      for (uint32_t c = 0; c < im->options.num_chunks; ++c) {
+        ChunkDesc* d = im->chunk_desc(c);
+        if (d->reader_mask.load(kSC) & bit) {
+          clear_reader_bit_and_maybe_free(im, c, impl_->slot);
+        }
       }
-    }
 
-    uint64_t cur = h->sub_slots[impl_->slot].load(kSC);
-    for (;;) {
-      if (detail::slot_state(cur) != kSlotActive ||
-          detail::slot_epoch(cur) != impl_->epoch) {
-        break;
-      }
-      if (h->sub_slots[impl_->slot].compare_exchange_weak(
-              cur, detail::pack_slot(impl_->epoch, kSlotFree), kSC)) {
-        break;
+      uint64_t cur = h->sub_slots[impl_->slot].load(kSC);
+      for (;;) {
+        if (detail::slot_state(cur) != kSlotActive ||
+            detail::slot_epoch(cur) != impl_->epoch) {
+          break;
+        }
+        if (h->sub_slots[impl_->slot].compare_exchange_weak(
+                cur, detail::pack_slot(impl_->epoch, kSlotFree), kSC)) {
+          break;
+        }
       }
     }
     registry_remove(im->name, false, impl_->slot);
     impl_->lock.release();
+    transaction.finish();
     close_channel(im);
     impl_->open = false;
   }
@@ -1011,6 +1184,8 @@ uint32_t Subscriber::slot() const {
 bool Subscriber::dequeue(uint32_t* out_chunk_idx) {
   if (!impl_ || !impl_->open || !out_chunk_idx) return false;
   ChannelImpl* im = &impl_->channel;
+  MetadataGuard transaction(im);
+  if (!transaction) return false;
   RingMeta* rm = im->ring_meta(impl_->slot);
   RingCell* cells = im->ring_cells(impl_->slot);
   const uint64_t mask = static_cast<uint64_t>(im->options.ring_capacity - 1);
@@ -1020,12 +1195,16 @@ bool Subscriber::dequeue(uint32_t* out_chunk_idx) {
     const uint64_t seq = c.seq.load(std::memory_order_acquire);
     const int64_t diff = static_cast<int64_t>(seq) - static_cast<int64_t>(pos + 1);
     if (diff == 0) {
+      im->hdr->pending_dequeue_pos.store(pos, kSC);
+      im->hdr->pending_dequeue_slot.store(impl_->slot, kSC);
+      std::atomic_thread_fence(kSC);
       if (rm->dequeue_pos.compare_exchange_weak(pos, pos + 1,
                                                 std::memory_order_relaxed)) {
         NMIPC_FAULT("sub_dequeue_reserved");
         const uint32_t idx = c.chunk_idx.load(std::memory_order_relaxed);
         const uint32_t ep = c.epoch.load(std::memory_order_relaxed);
         c.seq.store(pos + mask + 1, std::memory_order_release);
+        im->hdr->pending_dequeue_slot.store(kInvalidSlot, kSC);
         if (ep != impl_->epoch) {
           // Stale entry from a previous generation of this slot: discard.
           rm->dropped.fetch_add(1, std::memory_order_relaxed);
@@ -1062,6 +1241,8 @@ void Subscriber::release(uint32_t chunk_idx) {
   if (!impl_ || !impl_->open) return;
   ChannelImpl* im = &impl_->channel;
   if (chunk_idx >= im->options.num_chunks) return;
+  MetadataGuard transaction(im);
+  if (!transaction) return;
   clear_reader_bit_and_maybe_free(im, chunk_idx, impl_->slot);
 }
 

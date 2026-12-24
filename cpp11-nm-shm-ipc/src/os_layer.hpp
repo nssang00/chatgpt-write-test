@@ -1,6 +1,6 @@
 // Platform abstraction for:
 //   * shared memory segment creation / attachment / unlinking
-//   * cross-process initialization lock
+//   * cross-process initialization and metadata lock
 //   * per-endpoint-slot liveness lock (kernel-released on process death)
 //
 // Linux implementation: shm_open/ftruncate/mmap + fcntl(F_SETLK) lock files.
@@ -27,9 +27,8 @@ class SharedMemory {
   // (or cannot be opened/mapped).
   bool open_existing(const std::string& shm_name, std::string* error);
 
-  // Create a brand new segment with the given size. If an old mapping with the
-  // same name still exists (e.g. stale mapping whose handles were all closed on
-  // Windows), it is mapped instead and size() reports the actual size.
+  // Create a brand new segment with the given size. Refuse an existing
+  // object to prevent reinitializing a live mapping.
   bool create(const std::string& shm_name, uint64_t size, std::string* error);
 
   // Remove the global name of the segment. POSIX: shm_unlink. Windows: no-op
@@ -58,12 +57,14 @@ class InitLock {
   InitLock(const InitLock&) = delete;
   InitLock& operator=(const InitLock&) = delete;
 
-  // Acquire the channel-wide creation/initialization lock (blocking).
+  // Acquire the channel-wide creation/metadata lock (blocking).
   bool lock(const std::string& channel, std::string* error);
   void unlock();
+  void reset(); // release and close the cached kernel handle
 
  private:
   bool held_;
+  std::string channel_;
 #ifdef _WIN32
   void* mutex_; // HANDLE
 #else

@@ -9,20 +9,28 @@ shared-memory IPC library in the spirit of iceoryx2.
 - **Zero-copy data path**: a publisher borrows a chunk (`LOANED`), writes the payload
   directly into shared memory, and publishes the chunk index into every active
   subscriber's ring. Subscribers read the payload in place and release.
-- **Bounded CAS-based MPMC ring per subscriber** (Vyukov sequence-number ring built
-  from `std::atomic<uint64_t>` / `std::atomic<uint32_t>`), so N publishers publish
-  concurrently to M subscribers with **no mutex on the data path**.
-- **Best-effort crash cleanup through kernel-released OS locks**:
-  - Linux: `shm_open` / `ftruncate` / `mmap` + per-slot `fcntl(F_SETLK)` advisory
-    lock files. The kernel releases the lock automatically on `SIGKILL`/crash.
-  - Windows: `CreateFileMappingA` / `MapViewOfFile` + per-slot named Mutex
-    (`CreateMutexA`). The kernel releases the mutex on `TerminateProcess`/crash and
-    probes observe `WAIT_ABANDONED` / `WAIT_TIMEOUT`.
-- **`reclaim_dead_peers()`** detects dead slots (OS lock no longer held) and:
-  - reclaims `LOANED` chunks owned by a dead publisher back to `FREE`;
-  - clears a dead subscriber's bit from every `PUBLISHED` chunk's `reader_mask`
-    and frees chunks whose mask reaches zero;
-  - releases the dead slot (epoch preserved) for reuse.
+- **Crash-recoverable channel metadata transactions**: queue position changes,
+  chunk references, slot registration/reuse and reclamation share a kernel-
+  released cross-process lock, plus a process-local mutex. A shared journal
+  identifies an interrupted publish or dequeue. The first subsequent metadata
+  operation repairs it before making any new changes.
+- **Zero-copy payload access is outside the metadata lock**. This version
+  prioritizes recovery over lock-free progress; metadata calls can contend and
+  wait for the lock even though they do not wait for messages or queue space.
+- **Crash detection through kernel-released OS locks**:
+  - Linux: `shm_open` / `ftruncate` / `mmap` + per-slot `fcntl(F_SETLK)` lock
+    files and a channel-wide `flock(LOCK_EX)` lock with cached descriptor. Lock paths use a fixed
+    directory instead of each process's TMPDIR.
+  - Windows: `CreateFileMappingA` / `MapViewOfFile` + named mutexes.
+- **Crash recovery** rolls back an uncommitted ring tail, preserves fully
+  committed deliveries, recomputes the interrupted publish's reader bits,
+  completes an interrupted dequeue reservation, and frees zero-reader chunks.
+  `reclaim_dead_peers()` additionally clears dead endpoint slots and references.
+  Recovery is repeatable if the repairing process itself dies.
+- Ordinary borrows also sweep dead peers periodically (every 256 attempts)
+  and immediately retry reclamation if no chunk is free. Slot exhaustion triggers
+  reclamation before retrying registration. An idle channel has no background
+  recovery thread; invoke `Channel::reclaim(name)` when immediate cleanup is needed.
 - **Atomic CAS segment initialization**: header is validated with
   `magic + version + init_state == READY`; `init_state` transitions
   `0 (uninit) -> 1 (initializing) -> 2 (ready)` via atomic CAS, serialized by an
@@ -53,6 +61,9 @@ cpp11-nm-shm-ipc/
     ├── test_bounded_resources.cpp# pool exhaustion, ring overflow, zero leak
     ├── test_typed_api.cpp        # typed API, RAII, capacity and overflow
     ├── test_typed_process.cpp    # typed interprocess exchange and crash cleanup
+    ├── test_threaded_churn.cpp   # concurrent threads, slot reuse during traffic
+    ├── test_mixed_crash_load.cpp # repeated hard kills under live traffic
+    ├── test_fault_injection.cpp  # deterministic crash boundary diagnostics
     ├── process_util.{hpp,cpp}    # cross-platform child process spawn/kill/wait
     └── test_util.hpp / test_macros.hpp
 ```
@@ -75,7 +86,7 @@ reader_mask (64-bit atomic): bit i = subscriber slot i still holds the chunk.
   previous generation of a recycled slot are discarded on dequeue.
 - When a subscriber's bounded ring is full, the publisher drops the message **for
   that slow subscriber only** and clears that subscriber's reader bit (the chunk is
-  freed once no reader remains in ordinary operation). Overflow does not wait for
+  freed once no reader remains). Overflow does not wait for
   the slow subscriber to consume messages.
 
 ## Recommended API (C++11)
@@ -133,7 +144,8 @@ if (auto sample = sub.take()) {
   guaranteed delivery. `delivered` counts queues that accepted the message.
   Full queues drop incoming messages for those subscribers. No subscriber
   or a full queue can produce an accepted publish with zero deliveries.
-- `loan()`, `take()` and `receive()` do not wait for data/free chunks.
+- `loan()`, `take()` and `receive()` do not wait for data/free chunks,
+  but may wait for the channel metadata lock.
   An empty loan or sample means the operation did not acquire a chunk.
   `last_error()` explains an open failure or detected wrong payload size.
 - A channel must use the same message definition in all processes.
@@ -158,11 +170,24 @@ if (auto sample = sub.take()) {
 The original `shm_ipc/shm_ipc.hpp` API remains available without changing
 existing callers: `Channel`, untyped `Publisher`/`Subscriber`, explicit
 `ChannelOptions`, chunk indices, manual release, statistics and
-`Channel::reclaim(name)` for crash cleanup. Reclaim only provides the
-existing best-effort recovery behavior; it is not a guarantee of recovery
-from interruption at every instruction (e.g. an interrupted queue enqueue).
-The CAS-based ring is nonblocking in the ordinary full/empty case but does
-not provide a wait-free or arbitrary publisher-crash recovery guarantee.
+`Channel::reclaim(name)` for crash cleanup.
+
+### Compatibility and recovery limits (v2)
+
+Public API signatures stay the same. The **shared-memory format and OS
+object names changed** (v2); v1 and v2 endpoints do not communicate even
+when given the same channel name. Stop all v1 endpoints and clean up legacy
+POSIX objects using the v1 implementation before migrating. Do not mix
+versions or unlink shared memory/lock files while endpoints are active.
+
+The protocol is designed for process termination and committed message
+integrity, not exactly-once delivery or persistence. An interrupted publish
+may be delivered only to a subset of subscribers. It is not safe against
+arbitrary memory corruption, machine power loss, a live indefinitely hung
+metadata-lock holder, or using endpoints in forked children without exec.
+A hung process needs external supervision/termination; a process death
+releases the kernel lock. Endpoints remain thread-affine. Named segments
+are intended for mutually trusted local processes.
 
 ## Build & Test
 
@@ -189,19 +214,15 @@ cmake --build cpp11-nm-shm-ipc/fault-build --config Release --target test_fault_
 ctest --test-dir cpp11-nm-shm-ipc/fault-build -C Release -L fault_injection --output-on-failure
 ```
 
-The cases cover incomplete initialization, slot claims, interrupted
-publishing (before and after publication, queue reservation, partial
-fanout, completed fanout), interrupted dequeue/release/close, 66 repeated
-publisher and subscriber deaths across slot reuse, and cumulative pool
-exhaustion. A lost *in-flight* message is permitted; permanent queue
-blockage, a lost fully enqueued message, failure to send subsequent
-messages, or resource leaks are failures.
+The 19 cases cover object creation, incomplete initialization, slot
+claims, interrupted publishing (before and after publication, queue reservation,
+partial fanout, completed fanout), interrupted dequeue/release/close,
+66 repeated publisher and subscriber deaths across slot reuse, cumulative
+pool exhaustion, a second crash during repair/reclamation, and automatic
+repair/reclaim without an explicit administrator call. A lost in-flight
+message is permitted; permanent queue blockage, a lost fully enqueued
+message, failure to send subsequent messages, or resource leaks are failures.
 
-**Known failures:** the current core can leak chunks if a publisher
-dies after marking a chunk PUBLISHED but before completing fanout, or if
-the last subscriber dies after clearing its reader bit before freeing
-the chunk. A publisher death after reserving a ring cell can additionally
-block that live subscriber's queue. Repeated partial publishes can
-exhaust the pool. The diagnostic job intentionally reports these as real
-failures on CI until the core recovery protocol is fixed; the original
-regression job is separate and still checks normal behavior.
+Normal CI also runs concurrent thread/slot churn and repeated forced process
+termination under live traffic. Fault diagnostics run separately on Linux
+and Windows and report genuine failures, not expected-failure exceptions.

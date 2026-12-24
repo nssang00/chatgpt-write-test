@@ -40,7 +40,7 @@ jobs:
       - name: Test all suites
         run: ctest --test-dir cpp11-nm-shm-ipc/build -C ${{ matrix.config }} --output-on-failure --timeout 120
       - name: Repeat concurrency and typed API tests
-        run: ctest --test-dir cpp11-nm-shm-ipc/build -C ${{ matrix.config }} --output-on-failure --timeout 120 --repeat until-fail:5 -R "test_(nm_mpmc|concurrent_init|publisher_crash|subscriber_crash|typed_api|typed_process)"
+        run: ctest --test-dir cpp11-nm-shm-ipc/build -C ${{ matrix.config }} --output-on-failure --timeout 120 --repeat until-fail:5 -R "test_(nm_mpmc|concurrent_init|publisher_crash|subscriber_crash|typed_api|typed_process|threaded_churn|mixed_crash_load)"
       - name: Cleanup POSIX shared memory segments
         if: always() && runner.os == 'Linux'
         run: rm -f /dev/shm/shm_ipc_* 2>/dev/null || true

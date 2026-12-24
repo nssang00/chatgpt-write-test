@@ -1,6 +1,6 @@
 // POSIX (Linux/macOS) OS layer:
 //   SharedMemory : shm_open / ftruncate / mmap / shm_unlink
-//   InitLock     : fcntl(F_SETLKW) advisory lock on an init lock file
+//   InitLock     : flock(LOCK_EX) on a channel metadata lock file
 //   SlotLock     : fcntl(F_SETLK) advisory lock per endpoint slot; the kernel
 //                  releases the lock automatically when the owning process
 //                  dies (including SIGKILL), so liveness can be probed with
@@ -10,12 +10,14 @@
 
 #include "os_layer.hpp"
 #include "name_util.hpp"
+#include "fault_hook.hpp"
 
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -87,8 +89,11 @@ bool SharedMemory::open_existing(const std::string& shm_name,
     return false;
   }
   if (st.st_size <= 0) {
+    // Only called under the channel creation lock. A zero-length object is
+    // left by a creator killed before ftruncate; no peer could have mapped it.
     if (error) *error = "existing shm segment has zero size";
     ::close(fd);
+    ::shm_unlink(shm_name.c_str());
     return false;
   }
   void* p = ::mmap(0, static_cast<size_t>(st.st_size), PROT_READ | PROT_WRITE,
@@ -109,14 +114,11 @@ bool SharedMemory::create(const std::string& shm_name, uint64_t size,
   close();
   int fd = ::shm_open(shm_name.c_str(), O_RDWR | O_CREAT | O_EXCL, 0666);
   if (fd < 0) {
-    if (errno == EEXIST) {
-      // Someone else created it between our probe and now; attach instead.
-      return open_existing(shm_name, error);
-    }
     if (error) *error = "shm_open create failed: " + errno_string(errno);
     return false;
   }
   set_cloexec(fd);
+  NMIPC_FAULT("init_object_created");
   if (::ftruncate(fd, static_cast<off_t>(size)) != 0) {
     if (error) *error = "ftruncate failed: " + errno_string(errno);
     ::close(fd);
@@ -146,36 +148,50 @@ bool SharedMemory::unlink(const std::string& shm_name) {
 // ---------------------------------------------------------------------------
 InitLock::InitLock() : held_(false), fd_(-1) {}
 
-InitLock::~InitLock() { unlock(); }
+InitLock::~InitLock() { reset(); }
 
 bool InitLock::lock(const std::string& channel, std::string* error) {
-  unlock();
-  std::string path = detail::lock_path_for_channel(channel, "init");
-  int fd = ::open(path.c_str(), O_RDWR | O_CREAT, 0666);
-  if (fd < 0) {
-    if (error) *error = "open init lock failed: " + errno_string(errno);
+  if (held_) unlock();
+  if (channel_ != channel) reset();
+  if (fd_ < 0) {
+    std::string path = detail::lock_path_for_channel(channel, "init");
+    fd_ = ::open(path.c_str(), O_RDWR | O_CREAT, 0666);
+    if (fd_ < 0) {
+      if (error) *error = "open metadata lock failed: " + errno_string(errno);
+      return false;
+    }
+    set_cloexec(fd_);
+    channel_ = channel;
+  }
+  // flock is attached to the open file description, so closing another
+  // endpoint's cached descriptor cannot release this endpoint's lock.
+  while (::flock(fd_, LOCK_EX) != 0) {
+    if (errno == EINTR) continue;
+    if (error) *error = "metadata flock failed: " + errno_string(errno);
+    reset();
     return false;
   }
-  set_cloexec(fd);
-  int err = 0;
-  if (!set_lock(fd, F_WRLCK, true, &err)) {
-    if (error) *error = "init lock F_SETLKW failed: " + errno_string(err);
-    ::close(fd);
-    return false;
-  }
-  fd_ = fd;
   held_ = true;
   return true;
 }
 
 void InitLock::unlock() {
-  if (fd_ >= 0) {
-    int err = 0;
-    set_lock(fd_, F_UNLCK, false, &err);
-    ::close(fd_); // closing also releases any lock this process holds on it
-    fd_ = -1;
+  if (held_ && fd_ >= 0) {
+    while (::flock(fd_, LOCK_UN) != 0) {
+      if (errno == EINTR) continue;
+      ::close(fd_);
+      fd_ = -1;
+      break;
+    }
   }
   held_ = false;
+}
+
+void InitLock::reset() {
+  unlock();
+  if (fd_ >= 0) ::close(fd_);
+  fd_ = -1;
+  channel_.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -227,8 +243,8 @@ bool SlotLock::is_held_alive(const std::string& channel, bool is_publisher,
   std::string path = detail::lock_path_for_channel(channel, suffix.c_str());
   int fd = ::open(path.c_str(), O_RDWR, 0666);
   if (fd < 0) {
-    // No lock file => nobody ever acquired (or it was cleaned up): not alive.
-    return false;
+    // Permission/IO failure is not evidence of death.
+    return errno != ENOENT;
   }
   set_cloexec(fd);
   struct flock fl;
@@ -237,7 +253,7 @@ bool SlotLock::is_held_alive(const std::string& channel, bool is_publisher,
   fl.l_whence = SEEK_SET;
   fl.l_start = 0;
   fl.l_len = 0;
-  bool alive = false;
+  bool alive = true; // fail closed on an unexpected probe error
   if (::fcntl(fd, F_GETLK, &fl) == 0) {
     // F_GETLK reports F_UNLCK when no *other* process holds the lock.
     alive = (fl.l_type != F_UNLCK);

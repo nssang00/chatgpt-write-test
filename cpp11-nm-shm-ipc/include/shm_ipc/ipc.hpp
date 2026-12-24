@@ -8,6 +8,7 @@
 #include <utility>
 
 // Recommended typed API. The original index-based API remains available.
+// Queue operations do not wait for messages/space, but metadata locks may contend.
 namespace shm_ipc {
 namespace typed {
 

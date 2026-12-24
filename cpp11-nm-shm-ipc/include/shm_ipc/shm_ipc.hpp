@@ -6,16 +6,15 @@
 //   is a uint32_t index into the fixed chunk descriptor table or a slot index.
 // * A shared control block (ShmHeader) is initialized with an atomic CAS on
 //   init_state, guarded by magic + version.  Creation/attachment is serialized
-//   with an OS level init lock (fcntl lock file on POSIX, named mutex on Win32),
+//   with an OS level init lock (flock on POSIX, named mutex on Win32),
 //   and the header is validated (magic + version + init_state == READY + layout)
 //   before any peer touches the payload area.
 // * Up to kMaxPublishers (64) publishers and kMaxSubscribers (64) subscribers
 //   may be attached to one named channel at the same time.
-// * Each subscriber owns a lock-free bounded MPMC ring (Vyukov sequence-number
-//   ring, std::atomic<uint64_t>/uint32_t) of chunk indices. Publishers push the
-//   chunk index (never the payload) into every active subscriber ring, so N
-//   publishers can publish concurrently to M subscribers with no mutex on the
-//   data path.
+// * Each subscriber owns a bounded ring of chunk indices. A kernel-released
+//   channel metadata lock serializes queue and ownership updates. An in-flight
+//   journal lets the next lock holder repair interrupted updates.
+//   Payload access remains zero-copy and does not hold the metadata lock.
 // * Chunks move FREE -> LOANED -> PUBLISHED -> FREE:
 //     - LOANED:     borrowed by one publisher slot (owner token = slot+epoch).
 //     - PUBLISHED:  reader_mask holds one bit per subscriber that has not yet
@@ -29,8 +28,7 @@
 // * reclaim_dead_peers() detects dead slots whose OS lock is no longer held,
 //   reclaims LOANED chunks owned by a dead publisher back to FREE, clears a
 //   dead subscriber's bit from every chunk's reader_mask (freeing chunks whose
-//   mask reaches zero), and releases the slot for reuse. No mutex is ever left
-//   locked because no lock is taken on the data path.
+//   mask reaches zero), and releases the slot for reuse. Recovery is serialized with slot reuse.
 
 #ifndef SHM_IPC_SHM_IPC_HPP
 #define SHM_IPC_SHM_IPC_HPP
@@ -67,7 +65,7 @@ static const uint32_t kInitInitializing = 1;
 static const uint32_t kInitReady = 2;
 
 static const uint32_t kMagic = 0x53484D49u;  // 'SHMI'
-static const uint32_t kVersion = 1u;
+static const uint32_t kVersion = 2u;
 static const uint32_t kOwnerNone = 0xFFFFFFFFu;
 
 // Runtime options used when a channel segment is first created. Attachers read
@@ -110,13 +108,17 @@ struct alignas(64) ShmHeader {
   std::atomic<uint32_t> chunk_hint;
   std::atomic<uint32_t> pub_slot_hint;
   std::atomic<uint32_t> sub_slot_hint;
-  std::atomic<uint32_t> reserved0;
+  // Metadata transaction journal. Written under the channel-wide OS lock;
+  // dirty remains set if its owner dies. Pending operations are idempotent.
+  std::atomic<uint32_t> dirty;
+  std::atomic<uint32_t> pending_publish;
+  std::atomic<uint32_t> pending_dequeue_slot;
+  std::atomic<uint64_t> pending_dequeue_pos;
   std::atomic<uint64_t> publish_seq;
   std::atomic<uint64_t> reclaim_rounds;
 
   // Slot state is packed: high 32 bits = epoch (generation), low 32 bits = state.
-  // The epoch is bumped on every claim so a stale reclaimer can never touch a
-  // recycled slot's chunks (ABA-safe owner token = (epoch << 8) | slot).
+  // Epoch is bumped on each claim; metadata lock serializes reclamation and reuse.
   std::atomic<uint64_t> pub_slots[kMaxPublishers];
   std::atomic<uint64_t> sub_slots[kMaxSubscribers];
 };
@@ -124,8 +126,7 @@ struct alignas(64) ShmHeader {
 // Chunk descriptor. state_owner packs:
 //   high 32 bits = chunk state (FREE / LOANED / PUBLISHED)
 //   low  32 bits = owner token (epoch << 8 | publisher_slot) or kOwnerNone.
-// Packing state + owner into one 64-bit atomic makes every transition
-// (LOANED->PUBLISHED, *->FREE, reclaim) a single ABA-safe compare-and-swap.
+// State and owner are updated together under the channel metadata lock.
 struct alignas(8) ChunkDesc {
   std::atomic<uint64_t> state_owner;
   std::atomic<uint64_t> reader_mask; // bit i = subscriber slot i still holds chunk
@@ -133,7 +134,7 @@ struct alignas(8) ChunkDesc {
   std::atomic<uint32_t> sequence;
 };
 
-// Per-subscriber lock-free bounded MPMC ring (Vyukov sequence-number ring).
+// Per-subscriber bounded ring with sequence-number commit markers.
 struct alignas(64) RingMeta {
   std::atomic<uint64_t> enqueue_pos;
   std::atomic<uint64_t> dequeue_pos;
@@ -296,7 +297,7 @@ class Subscriber {
   const std::string& last_error() const;
   uint32_t slot() const;
 
-  // Non-blocking dequeue of the next chunk index. The chunk stays PUBLISHED
+  // Dequeue of the next chunk index (does not wait for messages; metadata lock may contend). The chunk stays PUBLISHED
   // (and thus valid for zero-copy reads) until release() is called.
   bool dequeue(uint32_t* out_chunk_idx);
 

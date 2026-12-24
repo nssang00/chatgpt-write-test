@@ -19,6 +19,7 @@
 
 #include "os_layer.hpp"
 #include "name_util.hpp"
+#include "fault_hook.hpp"
 
 #include <string>
 
@@ -94,15 +95,13 @@ bool SharedMemory::create(const std::string& shm_name, uint64_t size,
     return false;
   }
   DWORD last = ::GetLastError();
-  void* view = 0;
   if (last == ERROR_ALREADY_EXISTS) {
-    // Old mapping still alive; map whatever it currently is and let the
-    // caller validate the header (it will be re-created by reinit logic if
-    // needed, once all handles drop).
-    view = ::MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, 0);
-  } else {
-    view = ::MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, static_cast<SIZE_T>(size));
+    if (error) *error = "mapping already exists; refusing to overwrite";
+    ::CloseHandle(h);
+    return false;
   }
+  NMIPC_FAULT("init_object_created");
+  void* view = ::MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, static_cast<SIZE_T>(size));
   if (view == 0) {
     if (error) *error = "MapViewOfFile failed: " + win_error(::GetLastError());
     ::CloseHandle(h);
@@ -130,34 +129,40 @@ bool SharedMemory::unlink(const std::string& shm_name) {
 // ---------------------------------------------------------------------------
 InitLock::InitLock() : held_(false), mutex_(0) {}
 
-InitLock::~InitLock() { unlock(); }
+InitLock::~InitLock() { reset(); }
 
 bool InitLock::lock(const std::string& channel, std::string* error) {
-  unlock();
-  std::string name = detail::win_mutex_name(channel, "init");
-  HANDLE h = ::CreateMutexA(0, FALSE, name.c_str());
-  if (h == 0) {
-    if (error) *error = "CreateMutex(init) failed: " + win_error(::GetLastError());
-    return false;
+  if (held_) unlock();
+  if (channel_ != channel) reset();
+  if (mutex_ == 0) {
+    std::string name = detail::win_mutex_name(channel, "init");
+    mutex_ = ::CreateMutexA(0, FALSE, name.c_str());
+    if (mutex_ == 0) {
+      if (error) *error = "CreateMutex(metadata) failed: " + win_error(::GetLastError());
+      return false;
+    }
+    channel_ = channel;
   }
-  DWORD rc = ::WaitForSingleObject(h, INFINITE);
+  DWORD rc = ::WaitForSingleObject(static_cast<HANDLE>(mutex_), INFINITE);
   if (rc != WAIT_OBJECT_0 && rc != WAIT_ABANDONED) {
-    if (error) *error = "WaitForSingleObject(init) failed: " + win_error(::GetLastError());
-    ::CloseHandle(h);
+    if (error) *error = "WaitForSingleObject(metadata) failed: " + win_error(::GetLastError());
+    reset();
     return false;
   }
-  mutex_ = h;
   held_ = true;
   return true;
 }
 
 void InitLock::unlock() {
-  if (held_ && mutex_ != 0) {
-    ::ReleaseMutex(static_cast<HANDLE>(mutex_));
-    ::CloseHandle(static_cast<HANDLE>(mutex_));
-  }
-  mutex_ = 0;
+  if (held_ && mutex_ != 0) ::ReleaseMutex(static_cast<HANDLE>(mutex_));
   held_ = false;
+}
+
+void InitLock::reset() {
+  unlock();
+  if (mutex_ != 0) ::CloseHandle(static_cast<HANDLE>(mutex_));
+  mutex_ = 0;
+  channel_.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -205,11 +210,11 @@ bool SlotLock::is_held_alive(const std::string& channel, bool is_publisher,
   std::string name = slot_mutex_name(channel, is_publisher, slot);
   HANDLE h = ::OpenMutexA(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, name.c_str());
   if (h == 0) {
-    // Mutex object does not exist => nobody holds it => dead.
-    return false;
+    // Permission/IO failure is not evidence of death.
+    return ::GetLastError() != ERROR_FILE_NOT_FOUND;
   }
   DWORD rc = ::WaitForSingleObject(h, 0);
-  bool alive = false;
+  bool alive = true; // fail closed on unexpected probe error
   if (rc == WAIT_TIMEOUT) {
     alive = true; // owned by a live thread in another process
   } else if (rc == WAIT_OBJECT_0 || rc == WAIT_ABANDONED) {
