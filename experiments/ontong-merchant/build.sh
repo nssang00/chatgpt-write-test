@@ -6,7 +6,7 @@ TOOLS="$SDK/build-tools/35.0.0"
 JAR="$SDK/platforms/android-34/android.jar"
 mkdir -p build/classes build/dex build/out
 "$TOOLS/aapt2" link -I "$JAR" --manifest AndroidManifest.xml -o build/unsigned.apk
-javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$JAR" -d build/classes $(find src -name '*.java')
+javac -encoding UTF-8 -source 8 -target 8 -classpath "$JAR" -d build/classes $(find src -name '*.java')
 "$TOOLS/d8" --lib "$JAR" --min-api 23 --output build/dex $(find build/classes -name '*.class')
 (cd build/dex && zip -q ../unsigned.apk classes.dex)
 "$TOOLS/zipalign" -f 4 build/unsigned.apk build/aligned.apk
