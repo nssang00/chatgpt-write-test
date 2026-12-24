@@ -70,6 +70,18 @@ foreach(t ${IPC_TESTS})
   set_tests_properties(${t} PROPERTIES TIMEOUT 120)
 endforeach()
 
+# Application workflows and informational benchmark.
+add_executable(test_applications tests/test_applications.cpp tests/process_util.cpp)
+target_link_libraries(test_applications PRIVATE nmipc)
+foreach(app telemetry service frames)
+  add_test(NAME app_${app} COMMAND test_applications ${app})
+  set_tests_properties(app_${app} PROPERTIES TIMEOUT 120 LABELS application)
+endforeach()
+add_executable(benchmark_ipc tests/benchmark_ipc.cpp tests/process_util.cpp)
+target_link_libraries(benchmark_ipc PRIVATE nmipc)
+add_test(NAME benchmark_ipc COMMAND benchmark_ipc)
+set_tests_properties(benchmark_ipc PROPERTIES TIMEOUT 120 LABELS benchmark)
+
 # Instrumented test library, separate from the production nmipc target.
 option(NMIPC_BUILD_FAULT_TESTS "Build deterministic crash diagnostics" OFF)
 if(NMIPC_BUILD_FAULT_TESTS)

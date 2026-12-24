@@ -11,7 +11,7 @@ shared-memory IPC library in the spirit of iceoryx2.
   subscriber's ring. Subscribers read the payload in place and release.
 - **Crash-recoverable channel metadata transactions**: queue position changes,
   chunk references, slot registration/reuse and reclamation share a kernel-
-  released cross-process lock, plus a process-local mutex. A shared journal
+  released cross-process lock. A shared journal
   identifies an interrupted publish or dequeue. The first subsequent metadata
   operation repairs it before making any new changes.
 - **Zero-copy payload access is outside the metadata lock**. This version
@@ -19,9 +19,12 @@ shared-memory IPC library in the spirit of iceoryx2.
   wait for the lock even though they do not wait for messages or queue space.
 - **Crash detection through kernel-released OS locks**:
   - Linux: `shm_open` / `ftruncate` / `mmap` + per-slot `fcntl(F_SETLK)` lock
-    files and a channel-wide `flock(LOCK_EX)` lock with cached descriptor. Lock paths use a fixed
+    files, a `flock(LOCK_EX)` initialization lock and a process-shared
+    robust pthread mutex for metadata. The uncontended metadata path avoids
+    repeated file-lock system calls. Lock paths use a fixed
     directory instead of each process's TMPDIR.
-  - Windows: `CreateFileMappingA` / `MapViewOfFile` + named mutexes.
+  - Windows: `CreateFileMappingA` / `MapViewOfFile` + named mutexes and
+    a process-local mutex (unchanged metadata locking strategy).
 - **Crash recovery** rolls back an uncommitted ring tail, preserves fully
   committed deliveries, recomputes the interrupted publish's reader bits,
   completes an interrupted dequeue reservation, and frees zero-reader chunks.
@@ -34,7 +37,7 @@ shared-memory IPC library in the spirit of iceoryx2.
 - **Atomic CAS segment initialization**: header is validated with
   `magic + version + init_state == READY`; `init_state` transitions
   `0 (uninit) -> 1 (initializing) -> 2 (ready)` via atomic CAS, serialized by an
-  OS-level init lock (fcntl lock file / named mutex).
+  OS-level init lock (flock lock file / named mutex).
 - **Trivially-copyable payload enforcement**:
   `static_assert(std::is_trivially_copyable<T>::value, ...)` on `borrow<T>()`,
   `payload<T>()`, and `publish<T>()`.
@@ -172,12 +175,13 @@ existing callers: `Channel`, untyped `Publisher`/`Subscriber`, explicit
 `ChannelOptions`, chunk indices, manual release, statistics and
 `Channel::reclaim(name)` for crash cleanup.
 
-### Compatibility and recovery limits (v2)
+### Compatibility and recovery limits (v3)
 
 Public API signatures stay the same. The **shared-memory format and OS
-object names changed** (v2); v1 and v2 endpoints do not communicate even
-when given the same channel name. Stop all v1 endpoints and clean up legacy
-POSIX objects using the v1 implementation before migrating. Do not mix
+object names changed** (v3); v1, v2 and v3 endpoints do not communicate even
+when given the same channel name. Stop older endpoints and clean up legacy
+POSIX objects using their original implementation before migrating. Linux v3
+peers must have a compatible pthread mutex ABI. Do not mix
 versions or unlink shared memory/lock files while endpoints are active.
 
 The protocol is designed for process termination and committed message
@@ -226,3 +230,38 @@ message, failure to send subsequent messages, or resource leaks are failures.
 Normal CI also runs concurrent thread/slot churn and repeated forced process
 termination under live traffic. Fault diagnostics run separately on Linux
 and Windows and report genuine failures, not expected-failure exceptions.
+
+## Application-level validation and performance
+
+Three independent-process workflows are executable via CTest, and require no
+additional public API settings:
+
+| Test | Scenario | Required behavior |
+| --- | --- | --- |
+| app_telemetry | 100 sensor readings, slow subscriber fills its 8-entry queue and is killed | Fast subscriber receives every reading in sequence; restart has an empty queue and receives new data; all 16 chunks return |
+| app_service | Request/response on two named channels, service killed while holding a request | Client observes no response, restarts worker and retries the same ID; verifies 100 correlated responses and both pools recover |
+| app_frames | 64 KiB frame fanout, one reader killed while holding a frame | Surviving pinned sample remains byte-for-byte intact through 200 new frames; all eight chunks return after release |
+
+The service example retries a side-effect-free calculation; IPC itself does not
+provide exactly-once execution or automatic request retries. Applications with
+side effects must implement their own idempotency and timeout policy.
+
+```bash
+ctest --test-dir cpp11-nm-shm-ipc/build -C Release -L application --output-on-failure
+ctest --test-dir cpp11-nm-shm-ipc/build -C Release -L benchmark -V
+```
+
+The benchmark reports medians of three runs for 16 B, 4 KiB and 64 KiB
+payloads, in both same-process loan/publish/take/release and two-process
+request/response round trips. Only a sequence and boundary bytes are touched:
+this measures metadata/IPC overhead, not full-payload memory bandwidth.
+The application frame test validates every pixel. Timing is informational,
+not a hard CI performance threshold.
+
+CI repeats all three application workflows three times per compiler/configuration
+in addition to the existing concurrency and crash tests. Linux also runs the
+normal tests under UndefinedBehaviorSanitizer. Remaining validation priorities:
+long-duration soak and randomized mixed peer restarts, maximum endpoint counts
+with independent processes, resource exhaustion or denied permissions at OS
+boundaries, and stress on ARM64 Linux / longer Windows workloads. These are
+not implied by the current test coverage.

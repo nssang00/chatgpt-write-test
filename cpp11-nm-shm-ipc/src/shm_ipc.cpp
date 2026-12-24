@@ -16,6 +16,10 @@
 #include <memory>
 #include <new>
 #include <exception>
+#ifdef __linux__
+#include <pthread.h>
+#include <cerrno>
+#endif
 
 #include "fault_hook.hpp"
 
@@ -49,6 +53,9 @@ uint64_t chunk_stride(uint32_t chunk_size) { return align_up(chunk_size, 64); }
 Layout compute_layout(const ChannelOptions& o) {
   Layout l;
   uint64_t off = align_up(sizeof(ShmHeader), 64);
+#ifdef __linux__
+  off = align_up(off + sizeof(pthread_mutex_t), 64);
+#endif
   l.chunk_desc_offset = off;
   off = align_up(off + static_cast<uint64_t>(o.num_chunks) * sizeof(ChunkDesc), 64);
   l.chunk_data_offset = off;
@@ -168,6 +175,11 @@ struct ChannelImpl {
   ChannelImpl() : hdr(0), bytes(0) {}
 
   bool is_open() const { return hdr != 0; }
+#ifdef __linux__
+  pthread_mutex_t* shared_mutex() const {
+    return reinterpret_cast<pthread_mutex_t*>(bytes + align_up(sizeof(ShmHeader), 64));
+  }
+#endif
 
   ChunkDesc* chunk_desc(uint32_t i) const {
     return reinterpret_cast<ChunkDesc*>(bytes + layout.chunk_desc_offset) + i;
@@ -206,7 +218,7 @@ void reset_ring(ChannelImpl* im, uint32_t sub_slot) {
   rm->received.store(0, std::memory_order_relaxed);
 }
 
-void init_fresh_segment(ChannelImpl* im, const Layout& l,
+bool init_fresh_segment(ChannelImpl* im, const Layout& l,
                         const ChannelOptions& o) {
   std::memset(im->bytes, 0, static_cast<size_t>(l.total_size));
   ShmHeader* h = ::new (static_cast<void*>(im->hdr)) ShmHeader;
@@ -267,9 +279,24 @@ void init_fresh_segment(ChannelImpl* im, const Layout& l,
     reset_ring(im, s);
   }
 
+#ifdef __linux__
+  pthread_mutexattr_t attr;
+  int rc = pthread_mutexattr_init(&attr);
+  if (rc == 0) {
+    rc = pthread_mutexattr_setpshared(&attr, PTHREAD_PROCESS_SHARED);
+    if (rc == 0) rc = pthread_mutexattr_setrobust(&attr, PTHREAD_MUTEX_ROBUST);
+    if (rc == 0) rc = pthread_mutex_init(im->shared_mutex(), &attr);
+    pthread_mutexattr_destroy(&attr);
+  }
+  if (rc != 0) {
+    im->last_error = "cannot initialize robust shared mutex: " + std::to_string(rc);
+    return false;
+  }
+#endif
   NMIPC_FAULT("init_before_ready");
   // Publish the fully initialized header (magic + version + init_state=READY).
   h->init_state.store(kInitReady, std::memory_order_release);
+  return true;
 }
 
 bool open_channel(ChannelImpl* im, const std::string& name,
@@ -373,7 +400,13 @@ bool open_channel(ChannelImpl* im, const std::string& name,
     im->layout = l;
     im->hdr = reinterpret_cast<ShmHeader*>(im->seg.base());
     im->bytes = static_cast<uint8_t*>(im->seg.base());
-    init_fresh_segment(im, l, requested);
+    if (!init_fresh_segment(im, l, requested)) {
+      im->seg.close();
+      im->hdr = 0;
+      im->bytes = 0;
+      os::SharedMemory::unlink(shm);
+      return false;
+    }
   }
 
   init_lock.unlock();
@@ -510,8 +543,29 @@ uint32_t repair_dirty(ChannelImpl* im) {
 class MetadataGuard {
  public:
   explicit MetadataGuard(ChannelImpl* im)
-      : im_(im), local_(*im->local_lock), os_(im->metadata_lock), held_(false), repaired_(0) {
+      : im_(im),
+#ifndef __linux__
+        local_(*im->local_lock), os_(im->metadata_lock),
+#endif
+        held_(false), repaired_(0) {
+#ifdef __linux__
+    const int rc = pthread_mutex_lock(im_->shared_mutex());
+    if (rc == EOWNERDEAD) {
+      // The application journal remains dirty until repair completes. Mark
+      // the mutex consistent first so a second owner death is recoverable.
+      const int consistent = pthread_mutex_consistent(im_->shared_mutex());
+      if (consistent != 0) {
+        pthread_mutex_unlock(im_->shared_mutex());
+        im_->last_error = "robust mutex consistency failed: " + std::to_string(consistent);
+        return;
+      }
+    } else if (rc != 0) {
+      im_->last_error = "robust mutex lock failed: " + std::to_string(rc);
+      return;
+    }
+#else
     if (!os_.lock(im->name, &im->last_error)) return;
+#endif
     repaired_ = repair_dirty(im);
     im_->hdr->dirty.store(1, kSC);
     std::atomic_thread_fence(kSC);
@@ -527,14 +581,20 @@ class MetadataGuard {
       im_->hdr->pending_dequeue_slot.store(kInvalidSlot, kSC);
       im_->hdr->dirty.store(0, kSC);
     }
+#ifdef __linux__
+    pthread_mutex_unlock(im_->shared_mutex());
+#else
     os_.unlock();
-    held_ = false;
     local_.unlock();
+#endif
+    held_ = false;
   }
  private:
   ChannelImpl* im_;
+#ifndef __linux__
   std::unique_lock<std::mutex> local_;
   os::InitLock& os_;
+#endif
   bool held_;
   uint32_t repaired_;
 };

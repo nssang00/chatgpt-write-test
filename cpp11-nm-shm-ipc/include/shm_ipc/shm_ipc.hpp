@@ -11,7 +11,7 @@
 //   before any peer touches the payload area.
 // * Up to kMaxPublishers (64) publishers and kMaxSubscribers (64) subscribers
 //   may be attached to one named channel at the same time.
-// * Each subscriber owns a bounded ring of chunk indices. A kernel-released
+// * Each subscriber owns a bounded ring of chunk indices. A crash-recoverable
 //   channel metadata lock serializes queue and ownership updates. An in-flight
 //   journal lets the next lock holder repair interrupted updates.
 //   Payload access remains zero-copy and does not hold the metadata lock.
@@ -65,7 +65,7 @@ static const uint32_t kInitInitializing = 1;
 static const uint32_t kInitReady = 2;
 
 static const uint32_t kMagic = 0x53484D49u;  // 'SHMI'
-static const uint32_t kVersion = 2u;
+static const uint32_t kVersion = 3u;
 static const uint32_t kOwnerNone = 0xFFFFFFFFu;
 
 // Runtime options used when a channel segment is first created. Attachers read
@@ -108,7 +108,7 @@ struct alignas(64) ShmHeader {
   std::atomic<uint32_t> chunk_hint;
   std::atomic<uint32_t> pub_slot_hint;
   std::atomic<uint32_t> sub_slot_hint;
-  // Metadata transaction journal. Written under the channel-wide OS lock;
+  // Metadata transaction journal. Written under the channel metadata lock;
   // dirty remains set if its owner dies. Pending operations are idempotent.
   std::atomic<uint32_t> dirty;
   std::atomic<uint32_t> pending_publish;

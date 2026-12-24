@@ -38,9 +38,14 @@ jobs:
       - name: Build
         run: cmake --build cpp11-nm-shm-ipc/build --config ${{ matrix.config }} --parallel
       - name: Test all suites
-        run: ctest --test-dir cpp11-nm-shm-ipc/build -C ${{ matrix.config }} --output-on-failure --timeout 120
+        run: ctest --test-dir cpp11-nm-shm-ipc/build -C ${{ matrix.config }} --output-on-failure --timeout 120 -LE benchmark
       - name: Repeat concurrency and typed API tests
         run: ctest --test-dir cpp11-nm-shm-ipc/build -C ${{ matrix.config }} --output-on-failure --timeout 120 --repeat until-fail:5 -R "test_(nm_mpmc|concurrent_init|publisher_crash|subscriber_crash|typed_api|typed_process|threaded_churn|mixed_crash_load)"
+      - name: Repeat application workflows
+        run: ctest --test-dir cpp11-nm-shm-ipc/build -C ${{ matrix.config }} --output-on-failure --repeat until-fail:3 -L application
+      - name: Report zero-copy performance
+        if: matrix.config == 'Release'
+        run: ctest --test-dir cpp11-nm-shm-ipc/build -C ${{ matrix.config }} -V -R benchmark_ipc
       - name: Cleanup POSIX shared memory segments
         if: always() && runner.os == 'Linux'
         run: rm -f /dev/shm/shm_ipc_* 2>/dev/null || true
@@ -63,4 +68,20 @@ jobs:
         run: ctest --test-dir cpp11-nm-shm-ipc/build -C Release -L fault_injection --output-on-failure
       - name: Cleanup POSIX shared memory segments
         if: always() && runner.os == 'Linux'
+        run: rm -f /dev/shm/shm_ipc_* 2>/dev/null || true
+
+  undefined-behavior:
+    name: Linux / GCC / UBSan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure UBSan
+        run: cmake -S cpp11-nm-shm-ipc -B cpp11-nm-shm-ipc/build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=undefined -fno-sanitize-recover=all"
+      - name: Build
+        run: cmake --build cpp11-nm-shm-ipc/build --parallel
+      - name: Test under UBSan
+        run: ctest --test-dir cpp11-nm-shm-ipc/build --output-on-failure -LE benchmark
+      - name: Cleanup POSIX shared memory segments
+        if: always()
         run: rm -f /dev/shm/shm_ipc_* 2>/dev/null || true

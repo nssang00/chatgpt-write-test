@@ -49,9 +49,9 @@ inline std::string channel_token(const std::string& channel) {
 inline std::string shm_name_for_channel(const std::string& channel) {
   const std::string token = channel_token(channel);
 #ifdef _WIN32
-  return "Local\\shm_ipc_v2_" + token;
+  return "Local\\shm_ipc_v3_" + token;
 #else
-  return "/shm_ipc_v2_" + token;
+  return "/shm_ipc_v3_" + token;
 #endif
 }
 
@@ -59,7 +59,7 @@ inline std::string lock_path_for_channel(const std::string& channel,
                                          const char* suffix) {
 #ifndef _WIN32
   const std::string dir("/tmp");
-  return dir + "/shm_ipc_v2_" + channel_token(channel) + "_" + suffix + ".lock";
+  return dir + "/shm_ipc_v3_" + channel_token(channel) + "_" + suffix + ".lock";
 #else
   (void)channel;
   (void)suffix;
@@ -70,7 +70,7 @@ inline std::string lock_path_for_channel(const std::string& channel,
 #ifdef _WIN32
 inline std::string win_mutex_name(const std::string& channel,
                                   const std::string& kind_suffix) {
-  return "Local\\shm_ipc_v2_" + channel_token(channel) + "_" + kind_suffix;
+  return "Local\\shm_ipc_v3_" + channel_token(channel) + "_" + kind_suffix;
 }
 #endif
 
