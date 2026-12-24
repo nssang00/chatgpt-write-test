@@ -114,7 +114,9 @@ data class MatchRecord(
     val tierIconUrl: String? = null,
     val rrAfter: Int? = null,
     val rrEarned: Int? = null,
-    val movementLabel: String? = null
+    val movementLabel: String? = null,
+    val adr: Int? = null,
+    val headshotPercent: Int? = null
 )
 
 /** 전적 정보 탭 결과: 경기 목록 + 경쟁전 필터일 때의 현재 티어/RR 요약. */
@@ -894,6 +896,7 @@ object RiotStoreApi {
         var deaths: Int? = null
         var assists: Int? = null
         var acs: Int? = null
+        var roundsPlayed = 0
         var playerTeamId = ""
         var playerTier = 0
 
@@ -916,6 +919,7 @@ object RiotStoreApi {
                 deaths = stats.optInt("deaths", 0)
                 assists = stats.optInt("assists", 0)
                 val rounds = stats.optInt("roundsPlayed", 0)
+                roundsPlayed = rounds
                 if (rounds > 0) {
                     acs = Math.round(stats.optInt("score", 0).toDouble() / rounds).toInt()
                 }
@@ -980,6 +984,7 @@ object RiotStoreApi {
             else -> null
         }?.takeIf { it.isNotBlank() }
 
+        val combat = CombatMetricsParser.parse(detail, puuid, roundsPlayed)
         return MatchRecord(
             matchId = entry.matchId,
             startTimeMillis = gameStart,
@@ -999,7 +1004,8 @@ object RiotStoreApi {
             tierIconUrl = tierIconUrl,
             rrAfter = update?.rrAfter,
             rrEarned = update?.rrEarned,
-            movementLabel = update?.let { resolveMovement(it.movementRaw, it.tierBefore, it.tierAfter) }
+            movementLabel = update?.let { resolveMovement(it.movementRaw, it.tierBefore, it.tierAfter) },
+            adr = combat.adr, headshotPercent = combat.headshotPercent
         )
     }
 
@@ -1407,4 +1413,5 @@ object RiotStoreApi {
         return offers.take(4)
     }
 }
+
 

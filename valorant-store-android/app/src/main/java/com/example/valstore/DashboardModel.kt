@@ -11,7 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 
-enum class DashboardTab(val label: String) { STORE("상점"), OWNED("보유"), LOADOUT("장착"), MATCHES("전적"), CATALOG("도감") }
+enum class DashboardTab(val label: String) { STORE("상점"), OWNED("보유"), LOADOUT("장착"), MATCHES("전적"), CATALOG("도감"), SETTINGS("설정") }
 data class DisplayItem(val name: String, val image: String = "", val subtitle: String = "")
 data class ShopSnapshot(val time: Long, val items: List<String>)
 data class ResultPanel(val title: String, val items: List<DisplayItem> = emptyList(), val busy: Boolean = false, val error: String? = null)
@@ -48,6 +48,8 @@ class DashboardModel(app: Application) : AndroidViewModel(app) {
     var panel by mutableStateOf<ResultPanel?>(null)
         private set
     var shopHistory by mutableStateOf<List<ShopSnapshot>?>(null)
+        private set
+    var preferences by mutableStateOf<PreferenceReport?>(null)
         private set
     private val jobs = mutableMapOf<String, Job>()
     private var panelJob: Job? = null
@@ -100,7 +102,7 @@ class DashboardModel(app: Application) : AndroidViewModel(app) {
         jobs.values.forEach { it.cancel() }; jobs.clear()
         panelJob?.cancel(); panel = null; shopHistory = null
         loading.clear(); errors.clear()
-        store = null; resetAt = 0; owned = null; loadout = null; matches.clear(); competitive = false
+        preferences = null; store = null; resetAt = 0; owned = null; loadout = null; matches.clear(); competitive = false
         // Catalog is public; reload if its request was cancelled.
     }
     fun load(force: Boolean = false) {
@@ -117,6 +119,7 @@ class DashboardModel(app: Application) : AndroidViewModel(app) {
                 DashboardTab.LOADOUT -> loadout != null
                 DashboardTab.MATCHES -> matches[comp] != null
                 DashboardTab.CATALOG -> catalog != null
+                DashboardTab.SETTINGS -> preferences != null
             }) return
         errors.remove(key); loading[key] = true
         val gen = generation
@@ -143,6 +146,10 @@ class DashboardModel(app: Application) : AndroidViewModel(app) {
                     DashboardTab.MATCHES -> {
                         val value = withContext(Dispatchers.IO) { RiotStoreApi.fetchMatchHistory(requireNotNull(active), comp) }
                         if (gen == generation) matches[comp] = value
+                    }
+                    DashboardTab.SETTINGS -> {
+                        val value = withContext(Dispatchers.IO) { GamePreferences.fetch(requireNotNull(active)) }
+                        if (gen == generation) preferences = value
                     }
                     DashboardTab.CATALOG -> {
                         val value = withContext(Dispatchers.IO) { PublicCatalog.load(cat, force) }
@@ -229,3 +236,4 @@ class DashboardModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
+

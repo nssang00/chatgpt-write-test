@@ -80,7 +80,7 @@ private fun Dashboard(vm: DashboardModel, login: () -> Unit) {
     var switchAccount by remember { mutableStateOf(false) }
     val holder = rememberSaveableStateHolder()
     val session = vm.session
-    val icons = listOf(Icons.Default.Home, Icons.Default.Favorite, Icons.Default.Build, Icons.Default.List, Icons.Default.Search)
+    val icons = listOf(Icons.Default.Home, Icons.Default.Favorite, Icons.Default.Build, Icons.Default.List, Icons.Default.Search, Icons.Default.Settings)
     Scaffold(
         containerColor = Back,
         topBar = {
@@ -145,6 +145,7 @@ private fun Dashboard(vm: DashboardModel, login: () -> Unit) {
                     DashboardTab.LOADOUT -> LoadoutScreen(vm)
                     DashboardTab.MATCHES -> MatchScreen(vm)
                     DashboardTab.CATALOG -> CatalogScreen(vm)
+                    DashboardTab.SETTINGS -> GameSettingsScreen(vm)
                 }
             }
         }
@@ -418,6 +419,9 @@ private fun Dashboard(vm: DashboardModel, login: () -> Unit) {
                     Text(match.mapName.ifBlank { "-" } + " · " + match.modeLabel, fontWeight = FontWeight.SemiBold)
                     Text(match.agentName.ifBlank { "-" } + " · " + date(match.startTimeMillis), color = Muted, style = MaterialTheme.typography.labelSmall)
                     Text("${num(match.kills)} / ${num(match.deaths)} / ${num(match.assists)}  ·  ACS ${num(match.acs)}", style = MaterialTheme.typography.bodySmall)
+                    val kda = if (match.kills != null && match.assists != null && match.deaths != null && match.deaths > 0)
+                        String.format(Locale.US, "%.2f", (match.kills + match.assists).toDouble()/match.deaths) else "-"
+                    Text("ADR ${num(match.adr)} · HS ${match.headshotPercent?.let { "$it%" } ?: "-"} · KDA $kda", color = Muted, style = MaterialTheme.typography.labelSmall)
                     match.tierName?.let { rank -> Text(rank + (match.rrAfter?.let { " · $it RR" } ?: ""), color = Muted, style = MaterialTheme.typography.labelSmall) }
                 }
                 Column(horizontalAlignment = Alignment.End) {
@@ -578,4 +582,43 @@ internal fun duration(seconds: Long): String = String.format(Locale.US, "%02d:%0
                 }
             }
         }, confirmButton = { TextButton(onClick = close) { Text("닫기") } })
+}
+
+
+@Composable private fun GameSettingsScreen(vm: DashboardModel) {
+    val report = vm.preferences
+    var group by rememberSaveable { mutableStateOf("마우스") }
+    val fields = report?.fields.orEmpty().filter { it.group == group }
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { SectionTitle("인게임 설정", "읽기 전용") }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("서버 연동", fontWeight = FontWeight.Bold)
+                    Text(if (vm.loading[vm.key()] == true) "조회 중…" else report?.http?.let { "HTTP $it · ${report.format}" } ?: report?.format ?: "조회 대기",
+                        color = if ((report?.http ?: 0) in 200..299 && report?.fields?.isNotEmpty() == true) Mint else Muted)
+                    report?.detail?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
+                    Text("확인된 설정 ${report?.fields?.size ?: 0}개 · 토큰 및 원본 응답 미저장", color = Muted, style = MaterialTheme.typography.labelSmall)
+                    OutlinedButton(onClick = { vm.load(true) }, enabled = vm.loading[vm.key()] != true) { Text("다시 조회") }
+                }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("마우스", "조준점").forEach { label -> FilterChip(group == label, { group = label }, { Text(label) }) }
+            }
+        }
+        if (fields.isEmpty()) item { EmptyState(if (vm.loading[vm.key()] == true) "설정을 읽는 중…" else "이 분류의 확인된 저장값이 없습니다.") }
+        items(fields) { field ->
+            Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
+                Row(Modifier.fillMaxWidth().padding(15.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(field.label, fontWeight = FontWeight.SemiBold)
+                        Text(field.name, color = Muted, style = MaterialTheme.typography.labelSmall)
+                    }
+                    Text(field.value, color = Coral, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
 }
