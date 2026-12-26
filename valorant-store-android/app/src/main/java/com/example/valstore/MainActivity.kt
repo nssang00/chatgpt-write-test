@@ -80,7 +80,7 @@ private fun Dashboard(vm: DashboardModel, login: () -> Unit) {
     var switchAccount by remember { mutableStateOf(false) }
     val holder = rememberSaveableStateHolder()
     val session = vm.session
-    val icons = listOf(Icons.Default.Home, Icons.Default.Favorite, Icons.Default.Build, Icons.Default.List, Icons.Default.Search, Icons.Default.Settings)
+    val icons = listOf(Icons.Default.Home, Icons.Default.Favorite, Icons.Default.Build, Icons.Default.List, Icons.Default.Search, Icons.Default.Settings, Icons.Default.DateRange)
     Scaffold(
         containerColor = Back,
         topBar = {
@@ -146,6 +146,7 @@ private fun Dashboard(vm: DashboardModel, login: () -> Unit) {
                     DashboardTab.MATCHES -> MatchScreen(vm)
                     DashboardTab.CATALOG -> CatalogScreen(vm)
                     DashboardTab.SETTINGS -> GameSettingsScreen(vm)
+                    DashboardTab.HISTORY -> ShopCalendarScreen(vm)
                 }
             }
         }
@@ -157,7 +158,6 @@ private fun Dashboard(vm: DashboardModel, login: () -> Unit) {
         dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("취소") } }
     )
     vm.panel?.let { ResultDialog(it, vm::closePanel) }
-    vm.shopHistory?.let { ShopCalendar(it, vm::closeHistory) }
 }
 
 @Composable private fun SectionTitle(title: String, detail: String? = null) {
@@ -410,27 +410,74 @@ private fun Dashboard(vm: DashboardModel, login: () -> Unit) {
 }
 @Composable private fun MatchCard(match: MatchRecord) {
     val color = when(match.result) { MatchResult.WIN -> Mint; MatchResult.LOSS -> Coral; else -> Muted }
+    val outcome = when(match.result) { MatchResult.WIN -> "승리"; MatchResult.LOSS -> "패배"; MatchResult.DRAW -> "무승부"; else -> "미확인" }
+    var expanded by rememberSaveable(match.matchId) { mutableStateOf(false) }
     Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-            Box(Modifier.width(4.dp).fillMaxHeight().background(color))
-            Row(Modifier.weight(1f).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Artwork(match.agentIconUrl, match.agentName, Modifier.size(64.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(match.mapName.ifBlank { "-" } + " · " + match.modeLabel, fontWeight = FontWeight.SemiBold)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(match.modeLabel, color = Muted, style = MaterialTheme.typography.labelMedium)
+                    Text(match.mapName.ifBlank { "-" }, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
                     Text(match.agentName.ifBlank { "-" } + " · " + date(match.startTimeMillis), color = Muted, style = MaterialTheme.typography.labelSmall)
-                    Text("${num(match.kills)} / ${num(match.deaths)} / ${num(match.assists)}  ·  ACS ${num(match.acs)}", style = MaterialTheme.typography.bodySmall)
-                    val kda = if (match.kills != null && match.assists != null && match.deaths != null && match.deaths > 0)
-                        String.format(Locale.US, "%.2f", (match.kills + match.assists).toDouble()/match.deaths) else "-"
-                    Text("ADR ${num(match.adr)} · HS ${match.headshotPercent?.let { "$it%" } ?: "-"} · KDA $kda", color = Muted, style = MaterialTheme.typography.labelSmall)
-                    match.tierName?.let { rank -> Text(rank + (match.rrAfter?.let { " · $it RR" } ?: ""), color = Muted, style = MaterialTheme.typography.labelSmall) }
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(when(match.result) { MatchResult.WIN -> "승리"; MatchResult.LOSS -> "패배"; MatchResult.DRAW -> "무승부"; else -> "미확인" }, color = color, fontWeight = FontWeight.Bold)
-                    Text(match.scoreLabel, style = MaterialTheme.typography.titleMedium)
+                    Text(outcome, color = color, fontWeight = FontWeight.Bold)
+                    Text(match.scoreLabel.ifBlank { "-" }, color = color, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     match.rrEarned?.let { Text("${signed(it)} RR", color = if (it >= 0) Mint else Coral, style = MaterialTheme.typography.labelSmall) }
                 }
             }
+            HorizontalDivider(color = PanelHigh)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("K / D / A", color = Muted, style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.weight(1f))
+                Text("${num(match.kills)} / ${num(match.deaths)} / ${num(match.assists)}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MatchMetric("ACS", num(match.acs), Modifier.weight(1f), Color(0xFF8DC0FF))
+                MatchMetric("ADR", num(match.adr), Modifier.weight(1f), Color(0xFFC7ACFF))
+                MatchMetric("헤드샷", match.headshotPercent?.let { "$it%" } ?: "—", Modifier.weight(1f), Color(0xFFFFCA70))
+            }
+            if (match.tierName != null) Text(match.tierName + (match.rrAfter?.let { " · $it RR" } ?: ""), color = Muted, style = MaterialTheme.typography.labelSmall)
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { expanded = !expanded }.padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(if (expanded) "명중 상세 닫기" else "명중 상세 보기", color = Muted, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, if (expanded) "접기" else "펼치기", tint = Muted)
+            }
+            if (expanded) {
+                val head = match.headHits; val body = match.bodyHits; val leg = match.legHits
+                val kda = if (match.kills != null && match.assists != null && match.deaths != null && match.deaths > 0)
+                    String.format(Locale.US, "%.2f", (match.kills + match.assists).toDouble()/match.deaths) else "-"
+                Text("KDA $kda  ·  (킬+어시스트)/데스", color = Muted, style = MaterialTheme.typography.bodySmall)
+                if (head != null && body != null && leg != null) {
+                    val total = head + body + leg
+                    if (total > 0) {
+                        Row(Modifier.fillMaxWidth().height(9.dp).clip(RoundedCornerShape(8.dp))) {
+                            if (head > 0) Box(Modifier.weight(head.toFloat()).fillMaxHeight().background(Color(0xFFFFCA70)))
+                            if (body > 0) Box(Modifier.weight(body.toFloat()).fillMaxHeight().background(Color(0xFF8DC0FF)))
+                            if (leg > 0) Box(Modifier.weight(leg.toFloat()).fillMaxHeight().background(Color(0xFF9DA9BD)))
+                        }
+                        listOf(Triple("머리", head, Color(0xFFFFCA70)), Triple("몸", body, Color(0xFF8DC0FF)), Triple("다리", leg, Muted)).forEach { (label, count, tint) ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(9.dp).background(tint, RoundedCornerShape(2.dp)))
+                                Text(label, Modifier.padding(start = 8.dp).weight(1f), color = Muted)
+                                Text("$count 회", color = TextMain)
+                                Text("  ${kotlin.math.round(100.0 * count / total).toInt()}%", color = tint, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    } else Text("기록된 명중이 없습니다.", color = Muted)
+                } else Text("서버에서 완전한 명중 데이터를 제공하지 않았습니다.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                Text("헤드샷 비율은 전체 명중 중 머리 명중 비율입니다.", color = Muted, style = MaterialTheme.typography.labelSmall)
+            }
         }
+    }
+}
+
+@Composable private fun MatchMetric(label: String, value: String, modifier: Modifier, tint: Color) {
+    Column(modifier.clip(RoundedCornerShape(12.dp)).background(PanelHigh).padding(horizontal = 10.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, color = Muted, style = MaterialTheme.typography.labelMedium)
+        Text(value, color = tint, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -525,25 +572,38 @@ internal fun num(value: Int?): String = value?.let { String.format(Locale.US, "%
 internal fun signed(value: Int): String = if (value >= 0) "+$value" else value.toString()
 internal fun duration(seconds: Long): String = String.format(Locale.US, "%02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60)
 
-@Composable private fun ShopCalendar(history: List<ShopSnapshot>, close: () -> Unit) {
-    val zone = java.time.ZoneId.systemDefault()
-    val byDate = remember(history) { history.filter { it.time > 0 }.groupBy { java.time.Instant.ofEpochMilli(it.time).atZone(zone).toLocalDate() } }
-    val today = java.time.LocalDate.now(zone)
-    var chosen by remember { mutableStateOf(today) }
-    var month by remember { mutableStateOf(java.time.YearMonth.from(today)) }
-    val start = month.atDay(1).dayOfWeek.value % 7
+@Composable private fun ShopCalendarScreen(vm: DashboardModel) {
+    val history = vm.shopHistory.orEmpty()
+    val byDate = remember(history) { history.filter { it.time > 0 }.groupBy { shopDate(it.time) } }
+    val today = shopDate(System.currentTimeMillis())
+    var chosenIso by rememberSaveable { mutableStateOf(today.toString()) }
+    var monthIso by rememberSaveable { mutableStateOf(java.time.YearMonth.from(today).toString()) }
+    val chosen = java.time.LocalDate.parse(chosenIso)
+    val month = java.time.YearMonth.parse(monthIso)
+    val currentMonth = java.time.YearMonth.from(today)
+    val start = month.atDay(1).dayOfWeek.value - 1
     val weeks = (start + month.lengthOfMonth() + 6) / 7
-    AlertDialog(onDismissRequest = close, title = { Text("상점 달력") },
-        text = {
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 500.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                item {
+    val records = byDate[chosen].orEmpty().sortedByDescending { it.time }
+    fun navigate(target: java.time.YearMonth) {
+        monthIso = target.toString()
+        chosenIso = (if (target == currentMonth) today else target.atDay(1)).toString()
+    }
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxSize()) {
+        item {
+            SectionTitle("상점 기록", "${byDate.size}일 기록")
+            Text("상점을 조회하면 자동 기록됩니다. · 한국 시간", color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { month = month.minusMonths(1); chosen = month.atDay(1) }) { Icon(Icons.Default.KeyboardArrowLeft, "이전 달") }
-                        Text("${month.year}년 ${month.monthValue}월", Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.Bold)
-                        IconButton(onClick = { month = month.plusMonths(1); chosen = month.atDay(1) }) { Icon(Icons.Default.KeyboardArrowRight, "다음 달") }
+                        Text("${month.year}년 ${month.monthValue}월", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { navigate(month.minusMonths(1)) }) { Icon(Icons.Default.KeyboardArrowLeft, "이전 달") }
+                        IconButton(onClick = { navigate(month.plusMonths(1)) }, enabled = month < currentMonth) { Icon(Icons.Default.KeyboardArrowRight, "다음 달") }
+                        TextButton(onClick = { navigate(currentMonth) }) { Text("오늘") }
                     }
                     Row(Modifier.fillMaxWidth()) {
-                        listOf("일", "월", "화", "수", "목", "금", "토").forEach { day ->
+                        listOf("월", "화", "수", "목", "금", "토", "일").forEach { day ->
                             Text(day, Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = Muted, style = MaterialTheme.typography.labelMedium)
                         }
                     }
@@ -551,39 +611,60 @@ internal fun duration(seconds: Long): String = String.format(Locale.US, "%02d:%0
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             repeat(7) { col ->
                                 val n = week * 7 + col - start + 1
-                                if (n !in 1..month.lengthOfMonth()) Spacer(Modifier.weight(1f).height(42.dp))
+                                if (n !in 1..month.lengthOfMonth()) Spacer(Modifier.weight(1f).height(48.dp))
                                 else {
                                     val day = month.atDay(n)
                                     val hasRecord = day in byDate
                                     val selected = day == chosen
-                                    Column(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(9.dp))
-                                        .background(if (selected) Coral else if (hasRecord) PanelHigh else Color.Transparent)
-                                        .clickable { chosen = day }, horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center) {
-                                        Text(n.toString(), color = if (selected) Back else TextMain, fontWeight = if (hasRecord || day == today) FontWeight.Bold else FontWeight.Normal)
-                                        if (hasRecord) Box(Modifier.padding(top = 2.dp).size(5.dp).clip(RoundedCornerShape(3.dp)).background(if (selected) Back else Mint))
+                                    Column(Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) Coral.copy(alpha = .23f) else if (hasRecord) PanelHigh else Color.Transparent)
+                                        .then(if (selected) Modifier.border(1.dp, Coral, RoundedCornerShape(12.dp)) else Modifier)
+                                        .clickable(enabled = day <= today) { chosenIso = day.toString() },
+                                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                                        Text(n.toString(), color = if (selected) Coral else if (day > today) Muted.copy(alpha = .45f) else if (hasRecord) TextMain else Muted,
+                                            fontWeight = if (hasRecord || day == today) FontWeight.Bold else FontWeight.Normal)
+                                        if (hasRecord) Box(Modifier.padding(top = 3.dp).size(5.dp).clip(RoundedCornerShape(3.dp)).background(Mint))
                                     }
                                 }
                             }
                         }
                     }
-                    Text("● 기록 있음 · 이 기기에서 조회한 최근 최대 365개 상점", color = Muted, style = MaterialTheme.typography.labelSmall)
-                }
-                item { HorizontalDivider(); Text("${chosen.monthValue}월 ${chosen.dayOfMonth}일", fontWeight = FontWeight.Bold) }
-                val records = byDate[chosen].orEmpty().sortedByDescending { it.time }
-                if (records.isEmpty()) item { Text("이 날짜의 상점 조회 기록이 없습니다.", color = Muted) }
-                items(records) { snapshot ->
-                    Card(colors = CardDefaults.cardColors(containerColor = PanelHigh)) {
-                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("조회 시간 ${date(snapshot.time)}", color = Muted, style = MaterialTheme.typography.labelMedium)
-                            snapshot.items.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                        }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(6.dp).background(Mint, RoundedCornerShape(3.dp)))
+                        Text("기록 있음", color = Muted, style = MaterialTheme.typography.labelSmall)
+                        Spacer(Modifier.weight(1f))
+                        Text("최대 365개 조회 기록", color = Muted, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
-        }, confirmButton = { TextButton(onClick = close) { Text("닫기") } })
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("${chosen.monthValue}월 ${chosen.dayOfMonth}일 상점", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                if (chosen == today) TextButton(onClick = vm::recordToday, enabled = vm.loading[DashboardTab.STORE.name] != true) {
+                    Text(if (vm.loading[DashboardTab.STORE.name] == true) "조회 중" else "오늘 조회")
+                }
+            }
+            if (chosen == today) vm.errors[DashboardTab.STORE.name]?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        }
+        if (records.isEmpty()) item { EmptyState("이 날짜의 상점 조회 기록이 없습니다.") }
+        items(records) { snapshot ->
+            Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val time = java.time.Instant.ofEpochMilli(snapshot.time).atZone(java.time.ZoneId.of("Asia/Seoul"))
+                    Text("조회 ${time.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))}", color = Muted, style = MaterialTheme.typography.labelMedium)
+                    if (snapshot.offers.isNotEmpty()) snapshot.offers.forEach { offer ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Artwork(offer.iconUrl, offer.name, Modifier.width(84.dp).height(54.dp))
+                            Text(offer.name, Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                            Text("${num(offer.vp)} VP", color = Coral, style = MaterialTheme.typography.labelLarge)
+                        }
+                    } else snapshot.items.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                }
+            }
+        }
+    }
 }
-
 
 @Composable private fun GameSettingsScreen(vm: DashboardModel) {
     val report = vm.preferences
@@ -622,3 +703,4 @@ internal fun duration(seconds: Long): String = String.format(Locale.US, "%02d:%0
         }
     }
 }
+

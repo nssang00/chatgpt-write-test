@@ -116,7 +116,8 @@ data class MatchRecord(
     val rrEarned: Int? = null,
     val movementLabel: String? = null,
     val adr: Int? = null,
-    val headshotPercent: Int? = null
+    val headshotPercent: Int? = null,
+    val headHits: Long? = null, val bodyHits: Long? = null, val legHits: Long? = null
 )
 
 /** 전적 정보 탭 결과: 경기 목록 + 경쟁전 필터일 때의 현재 티어/RR 요약. */
@@ -1005,7 +1006,8 @@ object RiotStoreApi {
             rrAfter = update?.rrAfter,
             rrEarned = update?.rrEarned,
             movementLabel = update?.let { resolveMovement(it.movementRaw, it.tierBefore, it.tierAfter) },
-            adr = combat.adr, headshotPercent = combat.headshotPercent
+            adr = combat.adr, headshotPercent = combat.headshotPercent,
+            headHits = combat.headHits, bodyHits = combat.bodyHits, legHits = combat.legHits
         )
     }
 
@@ -1413,5 +1415,6 @@ object RiotStoreApi {
         return offers.take(4)
     }
 }
+
 
 

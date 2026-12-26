@@ -11,9 +11,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 
-enum class DashboardTab(val label: String) { STORE("상점"), OWNED("보유"), LOADOUT("장착"), MATCHES("전적"), CATALOG("도감"), SETTINGS("설정") }
+enum class DashboardTab(val label: String) { STORE("상점"), OWNED("보유"), LOADOUT("장착"), MATCHES("전적"), CATALOG("도감"), SETTINGS("설정"), HISTORY("달력") }
 data class DisplayItem(val name: String, val image: String = "", val subtitle: String = "")
-data class ShopSnapshot(val time: Long, val items: List<String>)
+data class ShopSnapshot(val time: Long, val items: List<String>, val offers: List<DailyOffer> = emptyList())
 data class ResultPanel(val title: String, val items: List<DisplayItem> = emptyList(), val busy: Boolean = false, val error: String? = null)
 
 class DashboardModel(app: Application) : AndroidViewModel(app) {
@@ -105,10 +105,10 @@ class DashboardModel(app: Application) : AndroidViewModel(app) {
         preferences = null; store = null; resetAt = 0; owned = null; loadout = null; matches.clear(); competitive = false
         // Catalog is public; reload if its request was cancelled.
     }
-    fun load(force: Boolean = false) {
-        val selected = tab
+    fun load(force: Boolean = false, selected: DashboardTab = tab) {
         val active = session
         if (selected != DashboardTab.CATALOG && active == null) return
+        if (selected == DashboardTab.HISTORY) { readHistory(); return }
         val key = key(selected)
         if (loading[key] == true) return
         val cat = catalogCategory
@@ -120,6 +120,7 @@ class DashboardModel(app: Application) : AndroidViewModel(app) {
                 DashboardTab.MATCHES -> matches[comp] != null
                 DashboardTab.CATALOG -> catalog != null
                 DashboardTab.SETTINGS -> preferences != null
+                DashboardTab.HISTORY -> shopHistory != null
             }) return
         errors.remove(key); loading[key] = true
         val gen = generation
@@ -147,6 +148,7 @@ class DashboardModel(app: Application) : AndroidViewModel(app) {
                         val value = withContext(Dispatchers.IO) { RiotStoreApi.fetchMatchHistory(requireNotNull(active), comp) }
                         if (gen == generation) matches[comp] = value
                     }
+                    DashboardTab.HISTORY -> readHistory()
                     DashboardTab.SETTINGS -> {
                         val value = withContext(Dispatchers.IO) { GamePreferences.fetch(requireNotNull(active)) }
                         if (gen == generation) preferences = value
@@ -173,27 +175,37 @@ class DashboardModel(app: Application) : AndroidViewModel(app) {
         favorites = if (id in favorites) favorites - id else favorites + id
         favoritePrefs().edit().putStringSet("favorites", favorites).apply()
     }
-    fun clearHistory() { shopPrefs().edit().clear().apply() }
+    fun clearHistory() { shopPrefs().edit().clear().apply(); shopHistory = emptyList() }
     private fun saveHistory(summary: StoreSummary) {
         if (summary.offers.isEmpty()) return
         val old = runCatching { JSONArray(shopPrefs().getString("snapshots", "[]")) }.getOrDefault(JSONArray())
         val signature = summary.offers.map { it.itemId }.sorted().joinToString(",") +
             ":" + ((System.currentTimeMillis() / 1000 + summary.resetSeconds + 300) / 600)
-        if (old.optJSONObject(0)?.optString("signature") == signature) return
-        val current = JSONObject().put("signature", signature).put("time", System.currentTimeMillis())
+        val last = old.optJSONObject(0)
+        val now = System.currentTimeMillis()
+        if (last != null && last.optString("signature") == signature &&
+            shopDate(last.optLong("time")) == shopDate(now)) { readHistory(); return }
+        val current = JSONObject().put("signature", signature).put("time", now)
             .put("items", JSONArray(summary.offers.map { "${it.name} · ${it.vp} VP" }))
+            .put("offers", JSONArray(summary.offers.map { JSONObject().put("id", it.itemId).put("name", it.name).put("vp", it.vp).put("image", it.iconUrl) }))
         val result = JSONArray().put(current)
         for (i in 0 until minOf(old.length(), 364)) result.put(old.get(i))
         shopPrefs().edit().putString("snapshots", result.toString()).apply()
+        readHistory()
     }
-    fun showHistory() {
+    fun showHistory() { select(DashboardTab.HISTORY) }
+    fun recordToday() { load(true, DashboardTab.STORE) }
+    private fun readHistory() {
         val data = runCatching { JSONArray(shopPrefs().getString("snapshots", "[]")) }.getOrDefault(JSONArray())
         shopHistory = (0 until data.length()).mapNotNull { data.optJSONObject(it) }.map { entry ->
             val items = entry.optJSONArray("items") ?: JSONArray()
-            ShopSnapshot(entry.optLong("time"), (0 until items.length()).map { items.optString(it) })
+            val offers = entry.optJSONArray("offers") ?: JSONArray()
+            ShopSnapshot(entry.optLong("time"), (0 until items.length()).map { items.optString(it) },
+                (0 until offers.length()).mapNotNull { offers.optJSONObject(it) }.map {
+                    DailyOffer(it.optString("id"), it.optString("name"), it.optInt("vp"), it.optString("image"))
+                })
         }
     }
-    fun closeHistory() { shopHistory = null }
     fun closePanel() { panelJob?.cancel(); panel = null }
     private fun metadata(category: String): Map<String, CatalogItem> {
         val cat = if (category == "크로마") "스킨" else category
@@ -237,3 +249,6 @@ class DashboardModel(app: Application) : AndroidViewModel(app) {
     }
 }
 
+
+
+internal fun shopDate(time: Long): java.time.LocalDate = java.time.Instant.ofEpochMilli(time).atZone(java.time.ZoneId.of("Asia/Seoul")).toLocalDate()
