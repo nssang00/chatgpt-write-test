@@ -65,7 +65,7 @@ static const uint32_t kInitInitializing = 1;
 static const uint32_t kInitReady = 2;
 
 static const uint32_t kMagic = 0x53484D49u;  // 'SHMI'
-static const uint32_t kVersion = 3u;
+static const uint32_t kVersion = 4u;
 static const uint32_t kOwnerNone = 0xFFFFFFFFu;
 
 // Runtime options used when a channel segment is first created. Attachers read
@@ -74,11 +74,12 @@ struct ChannelOptions {
   uint32_t num_chunks;    // number of fixed-size chunks in the pool
   uint32_t chunk_size;    // payload capacity of each chunk in bytes
   uint32_t ring_capacity; // per-subscriber ring capacity (must be power of 2)
+  uint32_t publisher_chunk_limit; // 0: automatic; otherwise 1..num_chunks
 
   ChannelOptions()
-      : num_chunks(512), chunk_size(4096), ring_capacity(256) {}
-  ChannelOptions(uint32_t chunks, uint32_t bytes, uint32_t ring)
-      : num_chunks(chunks), chunk_size(bytes), ring_capacity(ring) {}
+      : num_chunks(512), chunk_size(4096), ring_capacity(256), publisher_chunk_limit(0) {}
+  ChannelOptions(uint32_t chunks, uint32_t bytes, uint32_t ring, uint32_t limit = 0)
+      : num_chunks(chunks), chunk_size(bytes), ring_capacity(ring), publisher_chunk_limit(limit) {}
 };
 
 // ---------------------------------------------------------------------------
@@ -95,6 +96,7 @@ struct alignas(64) ShmHeader {
   std::atomic<uint32_t> chunk_size;
   std::atomic<uint32_t> ring_capacity;
   std::atomic<uint32_t> ring_mask;
+  std::atomic<uint32_t> publisher_chunk_limit;
 
   std::atomic<uint64_t> total_size;
   std::atomic<uint64_t> chunk_desc_offset;
@@ -119,6 +121,9 @@ struct alignas(64) ShmHeader {
 
   // Slot state is packed: high 32 bits = epoch (generation), low 32 bits = state.
   // Epoch is bumped on each claim; metadata lock serializes reclamation and reuse.
+  // Count all non-FREE chunks by owner slot, including previous epochs.
+  // Derived from descriptors after any interrupted metadata transaction.
+  std::atomic<uint32_t> pub_used[kMaxPublishers];
   std::atomic<uint64_t> pub_slots[kMaxPublishers];
   std::atomic<uint64_t> sub_slots[kMaxSubscribers];
 };
@@ -242,7 +247,7 @@ class Publisher {
   uint32_t slot() const;
 
   // Borrow a LOANED chunk able to hold T bytes. Returns kInvalidChunk if the
-  // pool is exhausted or T does not fit in one chunk.
+  // pool or publisher quota is exhausted, or T does not fit in one chunk.
   // static_assert enforces trivially copyable payload types.
   template <typename T>
   uint32_t borrow() {

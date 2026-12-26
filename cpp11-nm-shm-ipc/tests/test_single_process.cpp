@@ -25,7 +25,7 @@ static_assert(std::is_trivially_copyable<BasicMsg>::value,
 
 int main() {
   const std::string channel = unique_channel("single");
-  ChannelOptions opts(16, 256, 64);
+  ChannelOptions opts(16, 256, 64, 16);
 
   {
     Channel admin;

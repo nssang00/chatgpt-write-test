@@ -72,6 +72,7 @@ Layout compute_layout(const ChannelOptions& o) {
 
 bool valid_options(const ChannelOptions& o) {
   if (o.num_chunks == 0 || o.num_chunks > (1u << 20)) return false;
+  if (o.publisher_chunk_limit > o.num_chunks) return false;
   if (o.chunk_size < 8 || o.chunk_size > (1u << 20)) return false;
   if (o.ring_capacity < 2 || o.ring_capacity > (1u << 20)) return false;
   if ((o.ring_capacity & (o.ring_capacity - 1)) != 0) return false;
@@ -239,6 +240,7 @@ bool init_fresh_segment(ChannelImpl* im, const Layout& l,
   h->chunk_size.store(o.chunk_size, std::memory_order_relaxed);
   h->ring_capacity.store(o.ring_capacity, std::memory_order_relaxed);
   h->ring_mask.store(o.ring_capacity - 1, std::memory_order_relaxed);
+  h->publisher_chunk_limit.store(o.publisher_chunk_limit, std::memory_order_relaxed);
   h->total_size.store(l.total_size, std::memory_order_relaxed);
   h->chunk_desc_offset.store(l.chunk_desc_offset, std::memory_order_relaxed);
   h->chunk_data_offset.store(l.chunk_data_offset, std::memory_order_relaxed);
@@ -257,6 +259,7 @@ bool init_fresh_segment(ChannelImpl* im, const Layout& l,
   h->reclaim_rounds.store(0, std::memory_order_relaxed);
 
   for (uint32_t i = 0; i < kMaxPublishers; ++i) {
+    h->pub_used[i].store(0, std::memory_order_relaxed);
     h->pub_slots[i].store(detail::pack_slot(0, kSlotFree),
                           std::memory_order_relaxed);
   }
@@ -334,13 +337,14 @@ bool open_channel(ChannelImpl* im, const std::string& name,
         eff.num_chunks = h->num_chunks.load(std::memory_order_acquire);
         eff.chunk_size = h->chunk_size.load(std::memory_order_acquire);
         eff.ring_capacity = h->ring_capacity.load(std::memory_order_acquire);
+        eff.publisher_chunk_limit = h->publisher_chunk_limit.load(std::memory_order_acquire);
         Layout l;
         l.chunk_desc_offset = h->chunk_desc_offset.load(std::memory_order_acquire);
         l.chunk_data_offset = h->chunk_data_offset.load(std::memory_order_acquire);
         l.ring_meta_offset = h->ring_meta_offset.load(std::memory_order_acquire);
         l.ring_cells_offset = h->ring_cells_offset.load(std::memory_order_acquire);
         l.total_size = h->total_size.load(std::memory_order_acquire);
-        if (valid_options(eff) && l.total_size <= sz) {
+        if (valid_options(eff) && eff.publisher_chunk_limit != 0 && l.total_size <= sz) {
           const Layout expected_layout = compute_layout(eff);
           if (l.chunk_desc_offset == expected_layout.chunk_desc_offset &&
               l.chunk_data_offset == expected_layout.chunk_data_offset &&
@@ -397,10 +401,16 @@ bool open_channel(ChannelImpl* im, const std::string& name,
       return false;
     }
     im->options = requested;
+    if (im->options.publisher_chunk_limit == 0) {
+      const uint32_t n = requested.num_chunks;
+      // Half of the pool plus one transient send, leaving at least one
+      // chunk for other publishers whenever the pool has at least two.
+      im->options.publisher_chunk_limit = n <= 2 ? 1 : n / 2 + 1;
+    }
     im->layout = l;
     im->hdr = reinterpret_cast<ShmHeader*>(im->seg.base());
     im->bytes = static_cast<uint8_t*>(im->seg.base());
-    if (!init_fresh_segment(im, l, requested)) {
+    if (!init_fresh_segment(im, l, im->options)) {
       im->seg.close();
       im->hdr = 0;
       im->bytes = 0;
@@ -420,17 +430,29 @@ void close_channel(ChannelImpl* im) {
   im->bytes = 0;
 }
 
+// The metadata lock serializes descriptor and quota updates. The descriptor
+// is authoritative; repair_dirty rebuilds counters after an interrupted update.
+bool free_owned_chunk(ChannelImpl* im, ChunkDesc* d, uint64_t expected) {
+  if (detail::chunk_state(expected) == kChunkFree) return false;
+  const uint32_t slot = detail::chunk_owner(expected) & 0xFFu;
+  if (!d->state_owner.compare_exchange_strong(
+          expected, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) return false;
+  NMIPC_FAULT("sub_quota_freed");
+  if (slot < kMaxPublishers) {
+    auto& count = im->hdr->pub_used[slot];
+    // During dirty repair the cached count may be stale; rebuild follows.
+    if (count.load(std::memory_order_relaxed) != 0)
+      count.fetch_sub(1, std::memory_order_relaxed);
+  }
+  return true;
+}
+
 bool try_free_published_chunk(ChannelImpl* im, uint32_t idx) {
   ChunkDesc* d = im->chunk_desc(idx);
-  uint64_t cur = d->state_owner.load(kSC);
-  for (;;) {
-    if (detail::chunk_state(cur) != kChunkPublished) return false;
-    if (d->reader_mask.load(kSC) != 0) return false;
-    if (d->state_owner.compare_exchange_weak(
-            cur, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) {
-      return true;
-    }
-  }
+  const uint64_t cur = d->state_owner.load(kSC);
+  if (detail::chunk_state(cur) != kChunkPublished ||
+      d->reader_mask.load(kSC) != 0) return false;
+  return free_owned_chunk(im, d, cur);
 }
 
 bool clear_reader_bit_and_maybe_free(ChannelImpl* im, uint32_t idx,
@@ -534,6 +556,15 @@ uint32_t repair_dirty(ChannelImpl* im) {
     else if (try_free_published_chunk(im, c))
       ++freed;
   }
+  uint32_t counts[kMaxPublishers] = {};
+  for (uint32_t c = 0; c < im->options.num_chunks; ++c) {
+    const uint64_t v = im->chunk_desc(c)->state_owner.load(kSC);
+    if (detail::chunk_state(v) == kChunkFree) continue;
+    const uint32_t slot = detail::chunk_owner(v) & 0xFFu;
+    if (slot < kMaxPublishers) ++counts[slot];
+  }
+  for (uint32_t i = 0; i < kMaxPublishers; ++i)
+    h->pub_used[i].store(counts[i], std::memory_order_relaxed);
   h->dirty.store(0, kSC);
   return freed;
 }
@@ -626,8 +657,7 @@ Channel::ReclaimReport reclaim_locked(ChannelImpl* im) {
       ChunkDesc* d = im->chunk_desc(c);
       // LOANED chunk owned by the dead publisher -> reclaim to FREE.
       uint64_t expected = detail::pack_chunk(kChunkLoaned, token);
-      if (d->state_owner.compare_exchange_strong(
-              expected, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) {
+      if (free_owned_chunk(im, d, expected)) {
         d->reader_mask.store(0, std::memory_order_relaxed);
         ++rep.reclaimed_loaned_chunks;
         continue;
@@ -636,8 +666,7 @@ Channel::ReclaimReport reclaim_locked(ChannelImpl* im) {
       uint64_t cur = d->state_owner.load(kSC);
       if (detail::chunk_state(cur) == kChunkPublished &&
           detail::chunk_owner(cur) == token && d->reader_mask.load(kSC) == 0) {
-        if (d->state_owner.compare_exchange_strong(
-                cur, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) {
+        if (free_owned_chunk(im, d, cur)) {
           ++rep.freed_published_chunks;
         }
       }
@@ -681,8 +710,7 @@ Channel::ReclaimReport reclaim_locked(ChannelImpl* im) {
         // Free the final published reference under the metadata lock.
         uint64_t cur = d->state_owner.load(kSC);
         if (detail::chunk_state(cur) == kChunkPublished) {
-          if (d->state_owner.compare_exchange_strong(
-                  cur, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) {
+          if (free_owned_chunk(im, d, cur)) {
             ++rep.freed_published_chunks;
           }
         }
@@ -898,8 +926,7 @@ void Publisher::close() {
       for (uint32_t c = 0; c < im->options.num_chunks; ++c) {
         ChunkDesc* d = im->chunk_desc(c);
         uint64_t expected = detail::pack_chunk(kChunkLoaned, impl_->token);
-        if (d->state_owner.compare_exchange_strong(
-                expected, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) {
+        if (free_owned_chunk(im, d, expected)) {
           d->reader_mask.store(0, std::memory_order_relaxed);
         }
       }
@@ -952,6 +979,12 @@ uint32_t Publisher::borrow_sized(uint32_t payload_size) {
   // Bounded periodic liveness sweep plus immediate retry on pool exhaustion.
   if ((hint & 255u) == 255u) reclaim_locked(im);
   for (int attempt = 0; attempt < 2; ++attempt) {
+    if (h->pub_used[impl_->slot].load(std::memory_order_relaxed) >=
+        im->options.publisher_chunk_limit) {
+      // A dead reader may be holding this publisher's quota.
+      if (attempt == 0) { reclaim_locked(im); continue; }
+      return kInvalidChunk;
+    }
     for (uint32_t k = 0; k < n; ++k) {
       const uint32_t i = (start + k) % n;
       ChunkDesc* d = im->chunk_desc(i);
@@ -960,6 +993,8 @@ uint32_t Publisher::borrow_sized(uint32_t payload_size) {
       if (d->reader_mask.load(std::memory_order_relaxed) != 0) continue;
       if (d->state_owner.compare_exchange_strong(
               cur, detail::pack_chunk(kChunkLoaned, impl_->token), kSC)) {
+        NMIPC_FAULT("pub_quota_claimed");
+        h->pub_used[impl_->slot].fetch_add(1, std::memory_order_relaxed);
         d->payload_size.store(payload_size, std::memory_order_relaxed);
         d->sequence.store(h->publish_seq.fetch_add(1, std::memory_order_relaxed),
                           std::memory_order_relaxed);
@@ -1024,8 +1059,7 @@ bool Publisher::publish(uint32_t chunk_idx, uint32_t payload_size,
   if (mask == 0) {
     // Nobody to deliver to: return the chunk straight to FREE.
     uint64_t expected = expected_loaned;
-    if (d->state_owner.compare_exchange_strong(
-            expected, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) {
+    if (free_owned_chunk(im, d, expected)) {
       return true;
     }
     return false;
@@ -1085,8 +1119,7 @@ void Publisher::cancel(uint32_t chunk_idx) {
   if (!transaction) return;
   ChunkDesc* d = im->chunk_desc(chunk_idx);
   uint64_t expected = detail::pack_chunk(kChunkLoaned, impl_->token);
-  if (d->state_owner.compare_exchange_strong(
-          expected, detail::pack_chunk(kChunkFree, kOwnerNone), kSC)) {
+  if (free_owned_chunk(im, d, expected)) {
     d->reader_mask.store(0, std::memory_order_relaxed);
   }
 }

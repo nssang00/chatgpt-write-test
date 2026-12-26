@@ -301,6 +301,17 @@ int run_case(const std::string& exe, const std::string& point) {
   CHECK(receive_exact(restarted_sub, 2, "new subscriber"));
   // No orphaned references or outstanding chunks before closing endpoints.
   verify_pool(admin);
+  // A crash between descriptor and quota updates must not permanently
+  // reduce/increase the capacity of an existing sender.
+  std::vector<ipc::Loan<Msg>> quota_loans;
+  const unsigned limit = admin.effective_options().publisher_chunk_limit;
+  for (unsigned i = 0; i < limit; ++i) {
+    quota_loans.push_back(survivor.loan());
+    REQUIRE(quota_loans.back());
+  }
+  CHECK(!survivor.loan());
+  quota_loans.clear();
+  verify_pool(admin);
   const auto repeated = admin.reclaim_dead_peers();
   CHECK(repeated.dead_publishers == 0 && repeated.dead_subscribers == 0);
   return g_failures ? 1 : 0;

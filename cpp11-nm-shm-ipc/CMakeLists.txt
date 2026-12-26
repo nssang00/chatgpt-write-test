@@ -55,6 +55,8 @@ set(IPC_TESTS
   test_typed_process
   test_threaded_churn
   test_mixed_crash_load
+  test_max_endpoints
+  test_rate_mix
 )
 
 foreach(t ${IPC_TESTS})
@@ -68,6 +70,13 @@ foreach(t ${IPC_TESTS})
   endif()
   add_test(NAME ${t} COMMAND ${t})
   set_tests_properties(${t} PROPERTIES TIMEOUT 120)
+endforeach()
+
+add_executable(test_publisher_quota tests/test_publisher_quota.cpp tests/process_util.cpp)
+target_link_libraries(test_publisher_quota PRIVATE nmipc)
+foreach(mode isolation reuse crash)
+  add_test(NAME quota_${mode} COMMAND test_publisher_quota ${mode})
+  set_tests_properties(quota_${mode} PROPERTIES TIMEOUT 120 LABELS quota)
 endforeach()
 
 # Application workflows and informational benchmark.
@@ -114,12 +123,14 @@ set(IPC_FAULT_POINTS
   pub_slot_claimed
   sub_slot_claimed
   pub_mask_set
+  pub_quota_claimed
   pub_marked_published
   pub_ring_reserved
   pub_first_enqueued
   pub_fanout_complete
   sub_dequeue_reserved
   sub_last_reader_cleared
+  sub_quota_freed
   sub_close_unadvertised
   repeated_restart
   repeated_sub_restart

@@ -84,7 +84,7 @@ int main() {
   // Pool exhaustion and automatic reclamation.
   {
     std::vector<ipc::Loan<Msg> > loans;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 5; ++i) {
       loans.push_back(pub.loan());
       REQUIRE(loans.back());
     }

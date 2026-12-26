@@ -23,7 +23,7 @@ static const uint32_t kPoolMagic = 0x504F4F4Cu;
 
 int main() {
   const std::string channel = unique_channel("bounded");
-  const ChannelOptions opts(8, 128, 4); // 8 chunks, 128B each, ring cap 4
+  const ChannelOptions opts(8, 128, 4, 8); // 8 chunks, 128B each, ring cap 4
 
   Channel admin;
   REQUIRE(admin.open(channel, opts));

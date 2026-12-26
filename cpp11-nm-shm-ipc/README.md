@@ -4,6 +4,10 @@ Cross-platform (Linux + Windows), strict C++11, N:M **zero-copy**
 shared-memory IPC library in the spirit of iceoryx2.
 
 - **Up to 64 publishers × 64 subscribers** on one named channel.
+- **Bounded per-publisher ownership**: one shared pool per channel, with a
+  per-slot quota covering both loaned and published chunks. No per-publisher
+  data segment or fixed pool partition. The crash journal rebuilds usage
+  counters from authoritative chunk descriptors after an interrupted update.
 - **No raw pointers in shared memory**: everything crossing a process boundary is a
   `uint32_t` chunk index or slot index.
 - **Zero-copy data path**: a publisher borrows a chunk (`LOANED`), writes the payload
@@ -141,14 +145,19 @@ if (auto sample = sub.take()) {
 - `open("channel", 64)`: optional queue depth; rounded up to a power of two
   (minimum 2). Pool size is twice the effective queue depth, and payload
   capacity is derived from `sizeof(T)` (minimum 8 bytes). The first opener
-  sets the sizes; subsequent openers adopt them. The segment must fit the
+  sets the sizes; subsequent openers adopt them. For a pool of N chunks,
+  the automatic per-publisher quota is floor(N/2)+1 for N > 2, otherwise 1.
+  With the typed API default, N=512 and the quota is 257: a full 256-entry
+  subscriber queue still leaves one transient send for that publisher.
+  The segment must fit the
   OS shared-memory limit and the library's 2 GiB limit.
 - `PublishResult.accepted` indicates whether publishing succeeded, not
   guaranteed delivery. `delivered` counts queues that accepted the message.
   Full queues drop incoming messages for those subscribers. No subscriber
   or a full queue can produce an accepted publish with zero deliveries.
 - `loan()`, `take()` and `receive()` do not wait for data/free chunks,
-  but may wait for the channel metadata lock.
+  but may wait for the channel metadata lock. A loan may also fail when
+  the publisher quota is full, even if the shared pool has free chunks.
   An empty loan or sample means the operation did not acquire a chunk.
   `last_error()` explains an open failure or detected wrong payload size.
 - A channel must use the same message definition in all processes.
@@ -175,12 +184,12 @@ existing callers: `Channel`, untyped `Publisher`/`Subscriber`, explicit
 `ChannelOptions`, chunk indices, manual release, statistics and
 `Channel::reclaim(name)` for crash cleanup.
 
-### Compatibility and recovery limits (v3)
+### Compatibility and recovery limits (v4)
 
 Public API signatures stay the same. The **shared-memory format and OS
-object names changed** (v3); v1, v2 and v3 endpoints do not communicate even
+object names changed** (v4); v1, v2, v3 and v4 endpoints do not communicate even
 when given the same channel name. Stop older endpoints and clean up legacy
-POSIX objects using their original implementation before migrating. Linux v3
+POSIX objects using their original implementation before migrating. Linux v4
 peers must have a compatible pthread mutex ABI. Do not mix
 versions or unlink shared memory/lock files while endpoints are active.
 
@@ -218,11 +227,11 @@ cmake --build cpp11-nm-shm-ipc/fault-build --config Release --target test_fault_
 ctest --test-dir cpp11-nm-shm-ipc/fault-build -C Release -L fault_injection --output-on-failure
 ```
 
-The 19 cases cover object creation, incomplete initialization, slot
+The 21 cases cover object creation, incomplete initialization, slot
 claims, interrupted publishing (before and after publication, queue reservation,
 partial fanout, completed fanout), interrupted dequeue/release/close,
 66 repeated publisher and subscriber deaths across slot reuse, cumulative
-pool exhaustion, a second crash during repair/reclamation, and automatic
+pool exhaustion, a second crash during repair/reclamation, two quota-accounting interruption points, and automatic
 repair/reclaim without an explicit administrator call. A lost in-flight
 message is permitted; permanent queue blockage, a lost fully enqueued
 message, failure to send subsequent messages, or resource leaks are failures.
@@ -265,3 +274,42 @@ long-duration soak and randomized mixed peer restarts, maximum endpoint counts
 with independent processes, resource exhaustion or denied permissions at OS
 boundaries, and stress on ARM64 Linux / longer Windows workloads. These are
 not implied by the current test coverage.
+
+## Publisher quota and scale tests (v4)
+
+The single channel pool is shared on demand; quota does not reserve or
+partition memory. A publisher slot is charged once per non-FREE chunk
+regardless of how many subscribers reference it. On final release or cancel,
+the charge is returned. Published chunks of closed/dead publishers remain
+valid until their readers release them. If the slot is reused, previous
+generation chunks still count against its capacity until released. This is a
+resource cap per slot, not a process-wide limit or a guarantee of allocation
+fairness across all publishers. Multiple producers and pinned readers can
+still exhaust the entire shared pool. Never reclaim a live reader's sample.
+
+The normal typed API requires no new settings. Advanced callers can use
+`ChannelOptions(chunks, bytes, ring, publisher_chunk_limit)` when first
+creating a channel; zero selects automatic and an explicit value equal to
+the pool size restores the older full-pool behavior. Other attachers adopt
+the effective value. Quota rejection returns the existing empty loan /
+invalid chunk result. No waiting for subscriber consumption is introduced.
+
+New verification:
+- `quota_isolation`: 5 retained chunks (including a directly held sample)
+  block the heavy publisher while another sends 100 messages; the final pool
+  is fully recovered.
+- `quota_reuse`: recycle the exact publisher slot with outstanding published
+  chunks; charges survive the generation transition and free on final release.
+- `quota_crash`: hard-kill a process holding its full 5-chunk quota while a
+  surviving peer communicates, and verify recovery.
+- `test_max_endpoints`: 64 publishers and 64 subscribers across 8 independent
+  processes; reject a 65th endpoint of each type, verify 256 messages and
+  16,384 deliveries, then reuse the slots.
+- `test_rate_mix`: 2 publishers and 3 subscribers in independent processes,
+  with intended periods of 1/4 and 1/8 ms plus a paused subscriber. Verify
+  ordered per-source deliveries, payload checks, exact received+dropped
+  accounting, and pool recovery. OS timer granularity is not a pass threshold.
+- Fault injection at descriptor allocation/free before quota-counter update.
+
+No changes to the typed send/receive API or lock-free claims. This is a
+bounded CI workload, not 24-hour validation.
