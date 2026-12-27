@@ -43,6 +43,8 @@ jobs:
         run: ctest --test-dir cpp11-nm-shm-ipc/build -C ${{ matrix.config }} --output-on-failure --timeout 120 --repeat until-fail:5 -R "test_(nm_mpmc|concurrent_init|publisher_crash|subscriber_crash|typed_api|typed_process|threaded_churn|mixed_crash_load|max_endpoints|rate_mix)"
       - name: Repeat independent process scaling
         run: ctest --test-dir cpp11-nm-shm-ipc/build -C ${{ matrix.config }} --output-on-failure --repeat until-fail:3 -L process_scale
+      - name: Repeat 128-process crash and restart
+        run: ctest --test-dir cpp11-nm-shm-ipc/build -C ${{ matrix.config }} -V --output-on-failure --repeat until-fail:3 -L process_churn
       - name: Repeat publisher quota checks
         run: ctest --test-dir cpp11-nm-shm-ipc/build -C ${{ matrix.config }} --output-on-failure --repeat until-fail:5 -L quota
       - name: Repeat application workflows

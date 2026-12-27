@@ -81,6 +81,14 @@ add_test(NAME scale_64pub_64sub COMMAND test_process_scale 64 64)
 set_tests_properties(scale_16pub_4sub scale_32pub_8sub scale_64pub_64sub
   PROPERTIES TIMEOUT 300 LABELS process_scale)
 
+# At maximum independent process scale, kill/restart both roles under load.
+add_executable(test_process_churn tests/test_process_churn.cpp tests/process_util.cpp)
+target_link_libraries(test_process_churn PRIVATE nmipc)
+add_test(NAME churn_64pub_64sub_seed12345 COMMAND test_process_churn 12345)
+add_test(NAME churn_64pub_64sub_seed67890 COMMAND test_process_churn 67890)
+set_tests_properties(churn_64pub_64sub_seed12345 churn_64pub_64sub_seed67890
+  PROPERTIES TIMEOUT 360 LABELS process_churn)
+
 add_executable(test_publisher_quota tests/test_publisher_quota.cpp tests/process_util.cpp)
 target_link_libraries(test_publisher_quota PRIVATE nmipc)
 foreach(mode isolation reuse crash)

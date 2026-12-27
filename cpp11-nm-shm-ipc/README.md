@@ -345,3 +345,34 @@ GitHub Actions runs these three cases in the regular matrix and repeats each
 three times; UBSan runs each once. No production API or shared-memory layout
 changes are required. The requested sleep intervals are not real-time timing
 guarantees, and this bounded test is not a 24-hour soak test.
+
+### 128-process crash and restart under live traffic
+
+Two deterministic random seeds exercise 64 independent publisher processes and
+64 independent subscriber processes on one channel. In three rounds per run,
+the harness hard-kills two randomly selected publishers and two randomly
+selected subscribers (12 terminations/restarts per run), while other endpoints
+continue communicating at different rates. The permanent witness publisher and
+subscriber must exchange a fresh, round-tagged sample after each kill and
+before replacement processes are launched. No explicit administrator reclaim
+is called; replacement endpoints must reconnect and restore 64:64 without
+recreating the segment. A fixed seed reproduces victim selection; actual crash
+instruction boundaries are scheduler-dependent, complemented by the separate
+21 deterministic fault-injection cases.
+
+During live traffic, dropped or interrupted sends are allowed by the documented
+bounded-queue policy, but delivered payloads must pass checksum, sequence and
+generation checks. Each replacement must actually send or receive traffic. A
+pause/drain barrier then verifies all 4,096 chunks are free while all endpoints
+remain open. Finally every publisher sends two more messages, and every
+subscriber must receive exactly two sequential, intact samples per publisher
+(8,192 total deliveries, zero additional drops), followed by a second full
+pool and endpoint reclamation check. No production code or format changes.
+
+```bash
+ctest --test-dir cpp11-nm-shm-ipc/build -C Release -L process_churn -V
+```
+
+The normal Linux/Windows compiler matrix runs both seeds once and repeats
+each three more times. UBSan runs both once. This is a short bounded stress
+test, not long-duration soak or a guarantee of lossless delivery during a crash.
