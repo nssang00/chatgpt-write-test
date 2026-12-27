@@ -72,6 +72,15 @@ foreach(t ${IPC_TESTS})
   set_tests_properties(${t} PROPERTIES TIMEOUT 120)
 endforeach()
 
+# One endpoint per independent OS process, escalating sender counts.
+add_executable(test_process_scale tests/test_process_scale.cpp tests/process_util.cpp)
+target_link_libraries(test_process_scale PRIVATE nmipc)
+add_test(NAME scale_16pub_4sub COMMAND test_process_scale 16 4)
+add_test(NAME scale_32pub_8sub COMMAND test_process_scale 32 8)
+add_test(NAME scale_64pub_64sub COMMAND test_process_scale 64 64)
+set_tests_properties(scale_16pub_4sub scale_32pub_8sub scale_64pub_64sub
+  PROPERTIES TIMEOUT 300 LABELS process_scale)
+
 add_executable(test_publisher_quota tests/test_publisher_quota.cpp tests/process_util.cpp)
 target_link_libraries(test_publisher_quota PRIVATE nmipc)
 foreach(mode isolation reuse crash)

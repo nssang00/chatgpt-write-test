@@ -313,3 +313,35 @@ New verification:
 
 No changes to the typed send/receive API or lock-free claims. This is a
 bounded CI workload, not 24-hour validation.
+
+### Independent-process scaling
+
+The grouped 64:64 endpoint test remains in place. Three additional scale
+cases use **one endpoint per actual OS child process**, rather than grouping
+several endpoints inside one process.
+
+| CTest case | Publisher processes | Subscriber processes | Published | Expected deliveries |
+| --- | ---: | ---: | ---: | ---: |
+| scale_16pub_4sub | 16 | 4 | 256 | 1,024 |
+| scale_32pub_8sub | 32 | 8 | 512 | 4,096 |
+| scale_64pub_64sub | 64 | 64 | 1,024 | 65,536 |
+
+All PIDs must be distinct and every endpoint must be registered before the
+start barrier. Each publisher loans and publishes 16 messages at one of four
+requested pacing intervals (burst, 1 ms, 3 ms, 7 ms); subscribers verify every
+source's exact sequence and checksum with zero dropped messages. Some receivers
+also pause intermittently. The 2,048-chunk pool and 2,048-entry rings can hold
+the entire stream, so this is a no-overflow concurrency test, not a sustained
+throughput benchmark. The maximum case rejects the 65th publisher and
+subscriber, and every case verifies complete resource reclamation and a new
+connection after the children exit. The original quota/overflow/crash tests
+remain separate.
+
+```bash
+ctest --test-dir cpp11-nm-shm-ipc/build -C Release -L process_scale --output-on-failure
+```
+
+GitHub Actions runs these three cases in the regular matrix and repeats each
+three times; UBSan runs each once. No production API or shared-memory layout
+changes are required. The requested sleep intervals are not real-time timing
+guarantees, and this bounded test is not a 24-hour soak test.
