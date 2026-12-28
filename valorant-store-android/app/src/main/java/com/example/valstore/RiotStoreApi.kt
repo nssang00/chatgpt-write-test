@@ -17,7 +17,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** Riot API 호출 중 발생한, 화면에 그대로 보여 줄 수 있는 오류. */
-class RiotApiException(message: String) : IOException(message)
+class RiotApiException(message: String, val authRejected: Boolean = false) : IOException(message)
 
 data class RiotTokens(
     val accessToken: String,
@@ -248,7 +248,12 @@ object RiotStoreApi {
     // ------------------------------------------------------------------
 
     /** 리다이렉트 URL에 access_token이 포함되어 있는지 확인한다. */
-    fun isRedirectUrl(url: String): Boolean = url.contains("access_token=")
+    fun isRedirectUrl(url: String): Boolean = runCatching {
+        val uri = java.net.URI(url)
+        uri.scheme.equals("https", true) && uri.host.equals("playvalorant.com", true) &&
+            uri.userInfo == null && (uri.port == -1 || uri.port == 443) &&
+            uri.path.trimEnd('/') == "/opt_in" && parseRedirectUrl(url) != null
+    }.getOrDefault(false)
 
     /**
      * 로그인 후 돌아온 주소(…/opt_in/#access_token=...&id_token=...)에서 토큰을 꺼낸다.
@@ -1340,7 +1345,9 @@ object RiotStoreApi {
                 if (!response.isSuccessful) {
                     val detail = body.replace('\n', ' ').trim().take(300)
                     val suffix = if (detail.isNotBlank()) " · $detail" else ""
-                    throw RiotApiException("$step 실패 (HTTP ${response.code})$suffix")
+                    val authRejected = response.code == 401 && request.header("Authorization") != null &&
+                        (request.url.host.endsWith(".a.pvp.net") || request.url.host == "entitlements.auth.riotgames.com")
+                    throw RiotApiException("$step 실패 (HTTP ${response.code})$suffix", authRejected)
                 }
                 return if (body.isBlank()) JSONObject() else JSONObject(body)
             }

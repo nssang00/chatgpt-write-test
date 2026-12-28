@@ -55,7 +55,144 @@ class DashboardModel(app: Application) : AndroidViewModel(app) {
     private var panelJob: Job? = null
     private var generation = 0
     private val context = app.applicationContext
-    init { restoreFavorites() }
+    private val vault = AccountVault(context)
+    private var saved = SavedAccounts()
+    var accounts by mutableStateOf<List<AccountProfile>>(emptyList())
+        private set
+    var selectedAccountId by mutableStateOf<String?>(null)
+        private set
+    var primaryAccountId by mutableStateOf<String?>(null)
+        private set
+    var vaultUnavailable by mutableStateOf(false)
+        private set
+    val selectedProfile: AccountProfile? get() = accounts.firstOrNull { it.account.puuid == selectedAccountId }
+    private var activationJob: Job? = null
+
+    init {
+        try { saved = vault.read() } catch (_: Exception) {
+            vaultUnavailable = true
+            loginError = "계정 저장소를 열 수 없습니다. 계정 관리에서 저장소 초기화 후 다시 로그인하세요."
+        }
+        publishAccounts()
+        restoreFavorites()
+        if (!vaultUnavailable) selectedAccountId?.let { activateAccount(it) }
+        viewModelScope.launch {
+            while (isActive) {
+                delay(15_000)
+                val active = session
+                if (active != null && !tokenIsUsable(active.accessToken, active.account.puuid, System.currentTimeMillis())) {
+                    invalidateSession(active.account.puuid)
+                }
+                publishAccounts()
+            }
+        }
+    }
+
+    private fun publishAccounts() {
+        accounts = saved.entries.map { AccountProfile(it.account, it.usable()) }
+        selectedAccountId = saved.selectedId
+        primaryAccountId = saved.primaryId
+    }
+
+    private fun persist(next: SavedAccounts): Boolean {
+        if (vaultUnavailable) return false
+        return try {
+            vault.write(next)
+            saved = next; publishAccounts()
+            true
+        } catch (_: Exception) {
+            loginError = "계정 정보를 안전하게 저장하지 못했습니다. 다시 시도해 주세요."
+            false
+        }
+    }
+
+    fun resetVault() {
+        if (loginBusy) return
+        try {
+            vault.reset()
+            saved = SavedAccounts(); vaultUnavailable = false
+            clearAccount(); session = null; publishAccounts(); restoreFavorites()
+            loginError = null
+            clearLoginCookies()
+        } catch (_: Exception) { loginError = "계정 저장소 초기화 실패" }
+    }
+
+    /** Remember the last successful WebView account only; never store or synthesize consent cookies. */
+    fun prepareLogin(expectedId: String?): Boolean? {
+        if (loginBusy || vaultUnavailable) return null
+        val fresh = if (expectedId == null) saved.entries.isNotEmpty()
+            else saved.cookieOwner != expectedId
+        if (!persist(saved.copy(cookieOwner = null))) return null
+        loginError = null
+        loginBusy = true
+        return fresh
+    }
+
+    fun setPrimary(id: String) {
+        if (!loginBusy && saved.entries.any { it.account.puuid == id }) persist(saved.copy(primaryId = id))
+    }
+
+    fun activateAccount(id: String) {
+        if (loginBusy || vaultUnavailable) return
+        val record = saved.entries.firstOrNull { it.account.puuid == id } ?: return
+        if (session?.account?.puuid == id && record.usable()) return
+        if (!persist(saved.copy(selectedId = id))) return
+        clearAccount(); session = null; restoreFavorites()
+        if (!record.usable()) {
+            if (record.accessToken != null) persist(saved.copy(entries = saved.entries.map {
+                if (it.account.puuid == id) it.copy(accessToken = null) else it
+            }))
+            loginError = "이 계정은 다시 로그인해야 합니다."
+            return
+        }
+        loginBusy = true; loginError = null
+        activationJob = viewModelScope.launch {
+            try {
+                val access = requireNotNull(record.accessToken)
+                val active = withContext(Dispatchers.IO) {
+                    val version = RiotStoreApi.fetchClientVersion()
+                    RiotSession(record.account, access, RiotStoreApi.fetchEntitlements(access), version)
+                }
+                if (!tokenIsUsable(access, id, System.currentTimeMillis())) invalidateSession(id)
+                else { session = active; load() }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (e is RiotApiException && e.authRejected) invalidateSession(id)
+                else loginError = "저장된 계정 연결 실패. 계정에서 다시 연결하거나 로그인하세요."
+            } finally { if (activationJob == coroutineContext[Job]) loginBusy = false }
+        }
+    }
+
+    private fun invalidateSession(id: String) {
+        if (selectedAccountId != id) return
+        clearAccount(); session = null
+        val next = saved.copy(entries = saved.entries.map {
+            if (it.account.puuid == id) it.copy(accessToken = null) else it
+        })
+        if (persist(next)) loginError = "로그인 세션이 만료되었습니다. 다시 로그인해 주세요."
+    }
+
+    private fun clearLoginCookies() {
+        loginBusy = true
+        android.webkit.CookieManager.getInstance().removeAllCookies {
+            android.webkit.CookieManager.getInstance().flush()
+            loginBusy = false
+        }
+    }
+
+    fun disconnect(id: String, remove: Boolean) {
+        if (loginBusy || vaultUnavailable) return
+        val clearCookies = saved.cookieOwner == id || saved.cookieOwner == null
+        val next = if (remove) saved.remove(id) else saved.copy(
+            entries = saved.entries.map { if (it.account.puuid == id) it.copy(accessToken = null) else it },
+            cookieOwner = saved.cookieOwner?.takeUnless { it == id })
+        if (!persist(next)) return
+        if (session?.account?.puuid == id || selectedAccountId == id || selectedAccountId == null) {
+            clearAccount(); session = null; restoreFavorites()
+        }
+        loginError = null
+        if (clearCookies) clearLoginCookies()
+    }
 
     fun key(tab: DashboardTab = this.tab): String = if (tab == DashboardTab.MATCHES) "matches:$competitive" else tab.name
     fun select(tab: DashboardTab) { this.tab = tab; load() }
@@ -68,35 +205,35 @@ class DashboardModel(app: Application) : AndroidViewModel(app) {
         catalog = null
         load()
     }
-    fun authenticate(url: String) {
-        val tokens = RiotStoreApi.parseRedirectUrl(url)
-        if (tokens == null) { loginError = "로그인 응답을 확인할 수 없습니다."; return }
-        if (loginBusy) return
+    fun authenticate(url: String, expectedId: String?) {
+        activationJob?.cancel(); activationJob = null
+        if (vaultUnavailable) { loginBusy = false; return }
+        val tokens = if (RiotStoreApi.isRedirectUrl(url)) RiotStoreApi.parseRedirectUrl(url) else null
+        if (tokens == null) { loginBusy = false; loginError = "로그인 응답을 확인할 수 없습니다."; return }
         loginBusy = true; loginError = null
         viewModelScope.launch {
             try {
-                val active = withContext(Dispatchers.IO) { RiotStoreApi.createSession(tokens) }
-                clearAccount()
-                session = active
-                restoreFavorites()
-                load()
+                var active = withContext(Dispatchers.IO) { RiotStoreApi.createSession(tokens) }
+                val id = active.account.puuid
+                if (expectedId != null && expectedId != id) {
+                    loginError = "선택한 계정과 로그인한 계정이 다릅니다. 다시 로그인해 주세요."
+                    return@launch
+                }
+                val previous = saved.entries.firstOrNull { it.account.puuid == id }?.account
+                if (previous != null && active.account.gameName.isBlank())
+                    active = active.copy(account = previous)
+                if (!tokenIsUsable(active.accessToken, id, System.currentTimeMillis())) {
+                    loginError = "로그인 토큰이 만료되었거나 유효시간을 확인할 수 없습니다."
+                    return@launch
+                }
+                if (!persist(saved.put(SavedAccount(active.account, active.accessToken)).copy(cookieOwner = id))) return@launch
+                clearAccount(); session = active; restoreFavorites(); load()
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { loginError = e.message ?: "로그인 실패" }
+            catch (_: Exception) { loginError = "계정 인증 실패. 다시 로그인해 주세요." }
             finally { loginBusy = false }
         }
     }
-    fun loginCancelled() { loginError = null }
-    fun logout(done: () -> Unit = {}) {
-        if (loginBusy) return
-        clearAccount()
-        session = null; loginError = null
-        restoreFavorites()
-        loginBusy = true
-        android.webkit.CookieManager.getInstance().removeAllCookies {
-            android.webkit.CookieManager.getInstance().flush()
-            loginBusy = false; done()
-        }
-    }
+    fun loginCancelled() { loginBusy = false; loginError = null }
     private fun clearAccount() {
         generation++
         jobs.values.forEach { it.cancel() }; jobs.clear()
@@ -107,6 +244,10 @@ class DashboardModel(app: Application) : AndroidViewModel(app) {
     }
     fun load(force: Boolean = false, selected: DashboardTab = tab) {
         val active = session
+        if (active != null && selected != DashboardTab.CATALOG &&
+            !tokenIsUsable(active.accessToken, active.account.puuid, System.currentTimeMillis())) {
+            invalidateSession(active.account.puuid); return
+        }
         if (selected != DashboardTab.CATALOG && active == null) return
         if (selected == DashboardTab.HISTORY) { readHistory(); return }
         val key = key(selected)
@@ -159,13 +300,18 @@ class DashboardModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { if (gen == generation && jobs[key] == self) errors[key] = e.message ?: "조회 실패" }
+            catch (e: Exception) {
+                if (gen == generation && jobs[key] == self) {
+                    if (active != null && e is RiotApiException && e.authRejected) invalidateSession(active.account.puuid)
+                    else errors[key] = e.message ?: "조회 실패"
+                }
+            }
             finally { if (jobs[key] == self) { jobs.remove(key); loading.remove(key) } }
         }
         jobs[key] = job; job.start()
     }
 
-    private fun accountKey(): String = session?.account?.puuid?.let {
+    private fun accountKey(): String = selectedAccountId?.let {
         MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { b -> "%02x".format(b.toInt() and 255) }
     } ?: "guest"
     private fun shopPrefs() = context.getSharedPreferences("shop_" + accountKey(), Context.MODE_PRIVATE)
@@ -226,7 +372,13 @@ class DashboardModel(app: Application) : AndroidViewModel(app) {
                 val items = withContext(Dispatchers.IO) { block() }
                 if (gen == generation) panel = ResultPanel(title, items)
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { if (gen == generation) panel = ResultPanel(title, error = e.message ?: "조회 실패") }
+            catch (e: Exception) {
+                if (gen == generation) {
+                    val id = session?.account?.puuid
+                    if (id != null && e is RiotApiException && e.authRejected) invalidateSession(id)
+                    else panel = ResultPanel(title, error = e.message ?: "조회 실패")
+                }
+            }
         }
     }
     fun showExtras(section: ExtraSection) {

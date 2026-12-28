@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
@@ -58,7 +59,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var model: DashboardModel
     private val loginLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val url = result.data?.getStringExtra(LoginWebViewActivity.EXTRA_REDIRECT_URL)
-        if (result.resultCode == RESULT_OK && !url.isNullOrBlank()) model.authenticate(url)
+        if (result.resultCode == RESULT_OK && !url.isNullOrBlank()) model.authenticate(url, result.data?.getStringExtra(LoginWebViewActivity.EXTRA_EXPECTED_ACCOUNT))
         else model.loginCancelled()
     }
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,19 +68,28 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         setContent {
             MaterialTheme(colorScheme = palette) {
-                Dashboard(model) { loginLauncher.launch(Intent(this, LoginWebViewActivity::class.java)) }
+                Dashboard(model) { expected ->
+                    model.prepareLogin(expected)?.let { fresh ->
+                        loginLauncher.launch(Intent(this, LoginWebViewActivity::class.java)
+                            .putExtra(LoginWebViewActivity.EXTRA_EXPECTED_ACCOUNT, expected)
+                            .putExtra(LoginWebViewActivity.EXTRA_FRESH_LOGIN, fresh))
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun Dashboard(vm: DashboardModel, login: () -> Unit) {
-    var accountMenu by remember { mutableStateOf(false) }
-    var confirmLogout by remember { mutableStateOf(false) }
-    var switchAccount by remember { mutableStateOf(false) }
+private fun Dashboard(vm: DashboardModel, login: (String?) -> Unit) {
+    var accountManager by rememberSaveable { mutableStateOf(false) }
     val holder = rememberSaveableStateHolder()
     val session = vm.session
+    if (accountManager) {
+        AccountManagement(vm, onBack = { accountManager = false }, login = login,
+            onSelected = { accountManager = false })
+        return
+    }
     val icons = listOf(Icons.Default.Home, Icons.Default.Favorite, Icons.Default.Build, Icons.Default.List, Icons.Default.Search, Icons.Default.Settings, Icons.Default.DateRange)
     Scaffold(
         containerColor = Back,
@@ -89,21 +99,16 @@ private fun Dashboard(vm: DashboardModel, login: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("VAL DASH", color = Coral, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
-                            Text(session?.account?.displayName ?: "내 발로란트 계정", color = TextMain, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(vm.selectedProfile?.account?.displayName ?: "내 발로란트 계정", color = TextMain, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             session?.let { Text("${it.account.region.uppercase()} · ${it.account.shard.uppercase()}", color = Muted, style = MaterialTheme.typography.labelSmall) }
                         }
                         IconButton(onClick = { vm.load(true) }, enabled = !vm.loginBusy && vm.loading[vm.key()] != true && (session != null || vm.tab == DashboardTab.CATALOG)) {
                             Icon(Icons.Default.Refresh, "현재 화면 새로고침")
                         }
-                        Box {
-                            FilledTonalButton(onClick = { if (session == null) login() else accountMenu = true }, enabled = !vm.loginBusy) {
-                                Text(if (vm.loginBusy) "연결 중" else if (session == null) "로그인" else "계정")
-                            }
-                            DropdownMenu(expanded = accountMenu, onDismissRequest = { accountMenu = false }) {
-                                DropdownMenuItem(text = { Text("다른 계정으로 로그인") }, onClick = { accountMenu = false; switchAccount = true; confirmLogout = true })
-                                DropdownMenuItem(text = { Text("로컬 상점 기록 삭제") }, onClick = { accountMenu = false; vm.clearHistory() })
-                                DropdownMenuItem(text = { Text("로그아웃") }, onClick = { accountMenu = false; switchAccount = false; confirmLogout = true })
-                            }
+                        FilledTonalButton(onClick = { accountManager = true }) {
+                            Icon(Icons.Default.Person, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("계정" + if (vm.accounts.isEmpty()) "" else " ${vm.accounts.size}")
                         }
                     }
                     if (vm.loginBusy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 10.dp))
@@ -134,11 +139,16 @@ private fun Dashboard(vm: DashboardModel, login: () -> Unit) {
                         Icon(Icons.Default.Person, null, tint = Coral, modifier = Modifier.size(48.dp))
                         Text("라이엇 계정 연결", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                         Text("상점, 보유 아이템, 장착 장비와 전적을 확인할 수 있습니다.", color = Muted)
-                        Button(onClick = login, enabled = !vm.loginBusy) { Text("라이엇 계정 로그인") }
+                        Button(onClick = {
+                            if (vm.vaultUnavailable || vm.accounts.isNotEmpty()) accountManager = true
+                            else login(null)
+                        }, enabled = !vm.loginBusy) {
+                            Text(if (vm.accounts.isNotEmpty() || vm.vaultUnavailable) "계정 관리" else "라이엇 계정 로그인")
+                        }
                         TextButton(onClick = { vm.select(DashboardTab.CATALOG) }) { Text("로그인 없이 도감 보기") }
                     }
                 }
-            } else holder.SaveableStateProvider(vm.tab.name) {
+            } else holder.SaveableStateProvider((vm.selectedAccountId ?: "guest") + ":" + vm.tab.name) {
                 when (vm.tab) {
                     DashboardTab.STORE -> StoreScreen(vm)
                     DashboardTab.OWNED -> OwnedScreen(vm)
@@ -151,13 +161,116 @@ private fun Dashboard(vm: DashboardModel, login: () -> Unit) {
             }
         }
     }
-    if (confirmLogout) AlertDialog(
-        onDismissRequest = { confirmLogout = false }, title = { Text(if (switchAccount) "계정 전환" else "로그아웃") },
-        text = { Text("현재 계정 연결과 로그인 쿠키를 제거합니다. 이 기기의 즐겨찾기와 상점 기록은 유지됩니다.") },
-        confirmButton = { TextButton(onClick = { confirmLogout = false; vm.logout { if (switchAccount) login() } }) { Text("확인") } },
-        dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("취소") } }
-    )
     vm.panel?.let { ResultDialog(it, vm::closePanel) }
+}
+
+@Composable
+private fun AccountManagement(vm: DashboardModel, onBack: () -> Unit, login: (String?) -> Unit, onSelected: () -> Unit) {
+    BackHandler(onBack = onBack)
+    var confirm by remember { mutableStateOf<Pair<String, String>?>(null) }
+    Scaffold(
+        containerColor = Back,
+        topBar = {
+            Row(Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "뒤로") }
+                Column(Modifier.weight(1f)) {
+                    Text("계정 관리", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("라이엇 계정 ${vm.accounts.size}개", color = Muted, style = MaterialTheme.typography.labelMedium)
+                }
+                IconButton(onClick = { login(null) }, enabled = !vm.loginBusy && !vm.vaultUnavailable) {
+                    Icon(Icons.Default.Add, "계정 추가", tint = Coral)
+                }
+            }
+        }
+    ) { inset ->
+        LazyColumn(Modifier.fillMaxSize().padding(inset), contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (vm.loginBusy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            vm.loginError?.let { error ->
+                item { Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+            }
+            if (vm.vaultUnavailable) item {
+                Button(onClick = { confirm = "reset" to "" }, enabled = !vm.loginBusy) { Text("계정 저장소 초기화") }
+            } else {
+                if (vm.accounts.isEmpty()) item { EmptyState("등록된 계정이 없습니다.") }
+                items(vm.accounts, key = { it.account.puuid }) { profile ->
+                    val id = profile.account.puuid
+                    val current = vm.selectedAccountId == id
+                    val connected = vm.session?.account?.puuid == id
+                    val primary = vm.primaryAccountId == id
+                    Card(colors = CardDefaults.cardColors(containerColor = if (current) PanelHigh else Panel),
+                        border = if (current) BorderStroke(1.dp, Coral) else null) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(if (current) Color(0xFF512B39) else PanelHigh),
+                                    contentAlignment = Alignment.Center) {
+                                    val card = if (connected) vm.loadout?.playerCardImageUrl.orEmpty() else ""
+                                    if (card.isNotBlank()) AsyncImage(model = card, contentDescription = "플레이어 카드",
+                                        modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                    else Icon(Icons.Default.Person, null, tint = if (current) Coral else Muted, modifier = Modifier.size(28.dp))
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(profile.account.displayName, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                    Text("${profile.account.region} · " + if (primary) "주 계정" else "등록 계정", color = Muted, style = MaterialTheme.typography.labelMedium)
+                                    if (connected) vm.loadout?.accountLevel?.let { Text("LV. $it", color = Muted, style = MaterialTheme.typography.labelMedium) }
+                                    Text(when { connected -> "연결됨"; profile.canReconnect -> "전환 가능"; else -> "재로그인 필요" },
+                                        color = if (connected) Mint else Muted, style = MaterialTheme.typography.labelMedium)
+                                }
+                                if (connected) Icon(Icons.Default.CheckCircle, "현재 계정", tint = Mint)
+                                var expanded by remember { mutableStateOf(false) }
+                                Box {
+                                    IconButton(onClick = { expanded = true }, enabled = !vm.loginBusy) { Icon(Icons.Default.MoreVert, "계정 옵션") }
+                                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                        if (!primary) DropdownMenuItem(text = { Text("주 계정으로 지정") }, onClick = { expanded = false; vm.setPrimary(id) })
+                                        DropdownMenuItem(text = { Text("다시 로그인") }, onClick = { expanded = false; login(id) })
+                                        if (profile.canReconnect || connected) DropdownMenuItem(text = { Text("로그아웃") }, onClick = { expanded = false; confirm = "logout" to id })
+                                        DropdownMenuItem(text = { Text("계정 제거") }, onClick = { expanded = false; confirm = "remove" to id })
+                                    }
+                                }
+                            }
+                            if (connected) {
+                                FilledTonalButton(onClick = onSelected, modifier = Modifier.fillMaxWidth()) { Text("현재 계정 계속 사용") }
+                            } else {
+                                Button(onClick = {
+                                    if (profile.canReconnect) { vm.activateAccount(id); onSelected() } else login(id)
+                                }, enabled = !vm.loginBusy, modifier = Modifier.fillMaxWidth()) {
+                                    Text(if (profile.canReconnect) "이 계정으로 전환" else "다시 로그인")
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    OutlinedButton(onClick = { login(null) }, enabled = !vm.loginBusy, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text("계정 추가")
+                    }
+                }
+                if (vm.selectedAccountId != null) item {
+                    TextButton(onClick = { confirm = "history" to "" }, enabled = !vm.loginBusy) { Text("선택한 계정의 로컬 상점 기록 삭제") }
+                }
+                item {
+                    Text("인증 정보는 이 기기의 암호화 저장소에 보관됩니다. 유효기간이 끝나면 라이엇 로그인이 필요합니다.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+    confirm?.let { (action, id) ->
+        val title = when (action) { "reset" -> "계정 저장소 초기화"; "remove" -> "계정 제거"; "history" -> "상점 기록 삭제"; else -> "로그아웃" }
+        val message = when(action) {
+            "reset" -> "기기에 저장된 모든 계정 연결을 삭제합니다. 상점 기록과 즐겨찾기는 유지됩니다."
+            "remove" -> "등록 계정과 인증 정보를 삭제합니다. 상점 기록과 즐겨찾기는 유지됩니다."
+            "history" -> "선택한 계정의 로컬 상점 기록을 삭제합니다."
+            else -> "이 계정의 인증 정보를 삭제합니다. 다른 등록 계정은 유지됩니다."
+        }
+        AlertDialog(onDismissRequest = { confirm = null }, title = { Text(title) }, text = { Text(message) },
+            confirmButton = { TextButton(onClick = {
+                confirm = null
+                when(action) { "reset" -> vm.resetVault(); "history" -> vm.clearHistory(); else -> vm.disconnect(id, action == "remove") }
+            }) { Text("확인") } },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("취소") } })
+    }
 }
 
 @Composable private fun SectionTitle(title: String, detail: String? = null) {

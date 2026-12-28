@@ -9,7 +9,8 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
+import android.widget.ImageButton
+import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
 
 /**
@@ -24,6 +25,7 @@ class LoginWebViewActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         setContentView(R.layout.activity_login)
 
         webView = findViewById(R.id.loginWebView)
@@ -56,12 +58,17 @@ class LoginWebViewActivity : AppCompatActivity() {
         }
         webView.webChromeClient = WebChromeClient()
 
-        findViewById<Button>(R.id.btnCloseLogin).setOnClickListener {
+        findViewById<ImageButton>(R.id.btnCloseLogin).setOnClickListener {
             finishWithCancel()
         }
 
-        if (savedInstanceState != null) {
-            webView.restoreState(savedInstanceState)
+        if (savedInstanceState != null && webView.restoreState(savedInstanceState) != null) {
+            // The active page was restored.
+        } else if (intent.getBooleanExtra(EXTRA_FRESH_LOGIN, false)) {
+            CookieManager.getInstance().removeAllCookies {
+                CookieManager.getInstance().flush()
+                if (!isFinishing && !isDestroyed) webView.loadUrl(RiotStoreApi.LOGIN_URL)
+            }
         } else {
             webView.loadUrl(RiotStoreApi.LOGIN_URL)
         }
@@ -72,7 +79,9 @@ class LoginWebViewActivity : AppCompatActivity() {
         if (handled) return true
         if (!RiotStoreApi.isRedirectUrl(url)) return false
         handled = true
+        CookieManager.getInstance().flush()
         val data = Intent().putExtra(EXTRA_REDIRECT_URL, url)
+            .putExtra(EXTRA_EXPECTED_ACCOUNT, intent.getStringExtra(EXTRA_EXPECTED_ACCOUNT))
         setResult(RESULT_OK, data)
         finish()
         return true
@@ -99,5 +108,8 @@ class LoginWebViewActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_REDIRECT_URL = "extra_redirect_url"
+        const val EXTRA_EXPECTED_ACCOUNT = "extra_expected_account"
+        const val EXTRA_FRESH_LOGIN = "extra_fresh_login"
     }
 }
+
