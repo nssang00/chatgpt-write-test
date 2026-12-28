@@ -124,7 +124,42 @@ bool SharedMemory::unlink(const std::string& shm_name) {
   return true;
 }
 
-#ifdef NMIPC_LAZY_SEGMENTS
+#if defined(NMIPC_HANDLE_SEGMENTS)
+// Every endpoint pins the named pagefile objects before attaching to the
+// channel. Pinning uses only READ access and creates no virtual memory view.
+bool SharedMemory::pin_section(const std::string& name, uint64_t size,
+                               bool create, std::string* error) {
+  close();
+  HANDLE creator = nullptr;
+  if (create) {
+    creator = ::CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
+        static_cast<DWORD>(size >> 32), static_cast<DWORD>(size), name.c_str());
+    if (!creator) { if (error) *error = win_error(::GetLastError()); return false; }
+    if (::GetLastError() == ERROR_ALREADY_EXISTS) {
+      ::CloseHandle(creator);
+      if (error) *error = "data section already exists";
+      return false;
+    }
+    NMIPC_FAULT("init_data_handle_created");
+  }
+  HANDLE pinned = ::OpenFileMappingA(FILE_MAP_READ, FALSE, name.c_str());
+  const DWORD code = pinned ? ERROR_SUCCESS : ::GetLastError();
+  if (creator) ::CloseHandle(creator);
+  if (!pinned) { if (error) *error = win_error(code); return false; }
+  mapping_ = pinned;
+  size_ = size;
+  return true;
+}
+bool SharedMemory::map_pinned_read_only(std::string* error) {
+  if (base_) return true;
+  if (!mapping_) { if (error) *error = "missing pinned data section"; return false; }
+  void* view = ::MapViewOfFile(static_cast<HANDLE>(mapping_), FILE_MAP_READ,
+                              0, 0, static_cast<SIZE_T>(size_));
+  if (!view) { if (error) *error = win_error(::GetLastError()); return false; }
+  base_ = view;
+  return true;
+}
+#elif defined(NMIPC_LAZY_SEGMENTS)
 namespace {
 std::string data_path(const std::string& key) {
   char temp[MAX_PATH + 1] = {};

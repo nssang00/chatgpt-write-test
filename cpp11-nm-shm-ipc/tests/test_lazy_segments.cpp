@@ -1,4 +1,4 @@
-// B1/B2 comparison: a queued sample must survive even when the publisher
+// B1/B2/B3 comparison: a queued sample must survive even when the publisher
 // dies before the subscriber obtains its first data mapping.
 #include "shm_ipc/shm_ipc.hpp"
 #include "test_util.hpp"
@@ -43,23 +43,33 @@ int run(const std::string& exe) {
     REQUIRE(admin.open(c.name,options) && sub.open(c.name,options));
     const auto initial=admin.stats();
     const auto before=sub.stats();
-#ifdef NMIPC_LAZY_SEGMENTS
+#if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
+    REQUIRE(initial.data_segments==64 && initial.local_data_mappings==0);
+    REQUIRE(initial.local_data_handles==64 && before.local_data_handles==64);
+    REQUIRE(before.local_data_mappings==0);
+#elif defined(NMIPC_LAZY_SEGMENTS)
     REQUIRE(initial.data_segments==0 && initial.local_data_mappings==0);
     REQUIRE(before.local_data_mappings==0);
 #else
     REQUIRE(initial.data_segments==64 && initial.local_data_mappings==64);
     REQUIRE(before.local_data_mappings==64);
 #endif
+    // The passive subscriber must retain data without an admin anchor.
+    admin.close();
     Child child(exe,c.name);
     REQUIRE(child.p.valid && wait_for_marker(child.ready,10000));
     const auto queued=sub.stats();
-#ifdef NMIPC_LAZY_SEGMENTS
+#if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
+    REQUIRE(queued.data_segments==64 && queued.local_data_mappings==0);
+#elif defined(NMIPC_LAZY_SEGMENTS)
     REQUIRE(queued.data_segments==1 && queued.local_data_mappings==0);
 #endif
     REQUIRE(queued.published_chunks==2 && queued.loaned_chunks==1);
     kill_child_hard(child.p); int code=0;
     REQUIRE(wait_child_timeout(child.p,10000,&code) && code!=0);
+    REQUIRE(admin.open(c.name,options));
     const auto report=admin.reclaim_dead_peers();
+    admin.close();
     REQUIRE(report.dead_publishers==1 && report.reclaimed_loaned_chunks==1);
     uint32_t idx;
     REQUIRE(sub.dequeue(&idx));
@@ -80,13 +90,22 @@ int run(const std::string& exe) {
     const auto after=sub.stats();
 #ifdef NMIPC_LAZY_SEGMENTS
     REQUIRE(first.local_data_mappings==1 && writer_stats.local_data_mappings==1);
+#if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
+    REQUIRE(after.data_segments==64 && after.local_data_mappings==2);
+    REQUIRE(writer_stats.local_data_handles==65 && after.local_data_handles==64);
+#else
     REQUIRE(after.data_segments==2 && after.local_data_mappings==2);
+#endif
+    REQUIRE(admin.open(c.name,options));
     REQUIRE(admin.stats().local_data_mappings==0);
+#else
+    REQUIRE(admin.open(c.name,options));
 #endif
     REQUIRE(after.free_chunks==options.num_chunks && after.loaned_chunks==0 && after.published_chunks==0);
     std::printf("data segments initial=%u queued=%u final=%u; local payload mappings admin=%u, subscriber before=%u first=%u final=%u, publisher=%u; late read after kill: PASS\n",
       initial.data_segments,queued.data_segments,after.data_segments,admin.stats().local_data_mappings,
       before.local_data_mappings,first.local_data_mappings,after.local_data_mappings,writer_stats.local_data_mappings);
+    std::printf("local section handles admin=%u subscriber=%u publisher=%u\n",initial.local_data_handles,after.local_data_handles,writer_stats.local_data_handles);
   }
   REQUIRE(Channel::destroy(c.name));
   // Recreate with a different payload size; stale backing must not interfere.

@@ -1,0 +1,43 @@
+name: cpp11-ipc-handles
+on:
+  push:
+    branches: ['experiment/publisher-segments-handles']
+    paths:
+      - 'cpp11-nm-shm-ipc/**'
+      - '.github/workflows/cpp11-ipc-handles.yml'
+  workflow_dispatch:
+jobs:
+  compare:
+    name: A/B1/B2/B3 comparison / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure all backends
+        run: cmake -S cpp11-nm-shm-ipc -B build-ab -DCMAKE_BUILD_TYPE=Release -DNMIPC_BUILD_AB=ON
+      - name: Build comparison targets
+        run: cmake --build build-ab --config Release --parallel 4 --target test_lazy_segments_b test_lazy_segments_b2 test_lazy_segments_b3 test_ab_isolation_a test_ab_isolation_b test_ab_isolation_b2 test_ab_isolation_b3 test_process_scale test_process_scale_b test_process_scale_b2 test_process_scale_b3 test_max_endpoints test_max_endpoints_b test_max_endpoints_b2 test_max_endpoints_b3 test_process_churn test_process_churn_b test_process_churn_b2 test_process_churn_b3 benchmark_ipc benchmark_ipc_b benchmark_ipc_b2 benchmark_ipc_b3 test_fault_injection_b3 test_rate_mix_a test_rate_mix_b test_rate_mix_b2 test_rate_mix_b3
+      - name: Build Windows section lifecycle test
+        if: runner.os == 'Windows'
+        run: cmake --build build-ab --config Release --target test_handles_lifecycle
+      - name: B1/B2/B3 lifetime and mapping counts
+        run: ctest --test-dir build-ab -C Release -V -L lazy_lifetime --repeat until-fail:3
+      - name: A/B1/B2/B3 correctness and process scale
+        run: ctest --test-dir build-ab -C Release -V -R "^(ab_(isolation|scale16|scale32|scale64|grouped|churn12345|churn67890)_[ab]|lazy_(isolation|scale16|scale32|scale64|grouped|churn12345|churn67890)_b2|handles_(isolation|scale16|scale32|scale64|grouped|churn12345|churn67890)_b3|handles_section_lifecycle)$" --repeat until-fail:3
+      - name: A/B1/B2/B3 different rates and paused subscriber
+        run: ctest --test-dir build-ab -C Release -V -L handles_rate --repeat until-fail:3
+      - name: B3 deterministic fault recovery
+        run: ctest --test-dir build-ab -C Release -V -L handles_fault
+      - name: A/B1/B2/B3 benchmark
+        run: ctest --test-dir build-ab -C Release -V -R "^(ab_benchmark_[ab]|lazy_benchmark_b2|handles_benchmark_b3)$"
+      - name: Clean experiment objects
+        if: always() && runner.os == 'Linux'
+        run: rm -f /dev/shm/shm_ipc_v7b_* /dev/shm/shm_ipc_v6b_* /dev/shm/shm_ipc_v5b_* 2>/dev/null || true
+      - name: Clean B2 Windows experiment files
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: Get-ChildItem -Path $env:TEMP -Filter 'shm_ipc_v6b_*.dat' | Remove-Item -Force

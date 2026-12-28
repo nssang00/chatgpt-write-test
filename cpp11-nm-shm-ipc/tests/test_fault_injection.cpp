@@ -79,7 +79,7 @@ int child_main(const std::string& name, const std::string& point,
                const std::string& go) {
   stop_point = point;
   reached_file = marker;
-  if (point == "init_before_ready" || point == "init_object_created") {
+  if (point == "init_before_ready" || point == "init_object_created" || point == "init_data_handle_created") {
     Channel admin;
     REQUIRE(admin.open(name, shm_ipc::ChannelOptions(pool_size, sizeof(Msg), depth)));
   } else if (point == "repair_publish_rebuilt" || point == "reclaim_reader_cleared") {
@@ -133,7 +133,7 @@ int run_case(const std::string& exe, const std::string& point) {
   const std::string name = unique_channel("fault_" + point);
   Cleanup cleanup(name);
 
-  if (point == "init_before_ready" || point == "init_object_created") {
+  if (point == "init_before_ready" || point == "init_object_created" || point == "init_data_handle_created") {
     Child child(exe, name, point);
     REQUIRE(child.kill_at_point());
   }
@@ -151,17 +151,29 @@ int run_case(const std::string& exe, const std::string& point) {
     // Overrun the 64-slot cycle so incomplete objects must be unlinked and
     // recreated by a new owner, not merely abandoned in untouched slots.
     for (int i = 0; i < 66; ++i) {
+      #if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
+      Child child(exe, name, "pub_data_mapped");
+#else
       Child child(exe, name, "pub_data_object_created");
+#endif
       REQUIRE(child.kill_at_point());
       REQUIRE(admin.reclaim_dead_peers().dead_publishers == 1);
+#if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
+      REQUIRE(admin.stats().data_segments == 64);
+#else
       REQUIRE(admin.stats().data_segments == 1);
+#endif
       REQUIRE(survivor.publish(message(100+i)).delivered == 2);
       REQUIRE(receive_exact(first,100+i,"first"));
       REQUIRE(receive_exact(second,100+i,"second"));
     }
     ipc::Publisher<Msg> replacement;
     REQUIRE(replacement.open(name, depth));
+#if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
+    REQUIRE(admin.stats().data_segments == 64);
+#else
     REQUIRE(admin.stats().data_segments == 2);
+#endif
     REQUIRE(replacement.publish(message(200)).delivered == 2);
     REQUIRE(receive_exact(first,200,"first"));
     REQUIRE(receive_exact(second,200,"second"));
@@ -291,7 +303,7 @@ int run_case(const std::string& exe, const std::string& point) {
     return g_failures ? 1 : 0;
   }
 
-  if (point != "init_before_ready" && point != "init_object_created") {
+  if (point != "init_before_ready" && point != "init_object_created" && point != "init_data_handle_created") {
     Child child(exe, name, point);
     const bool subscriber = point.compare(0, 4, "sub_") == 0;
     if (subscriber && point != "sub_slot_claimed") {

@@ -191,7 +191,28 @@ struct ChannelImpl {
     writable_slot = kInvalidSlot;
     for (uint32_t i = 0; i < kMaxPublishers; ++i) data[i].close();
   }
-#ifdef NMIPC_LAZY_SEGMENTS
+#if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
+  // Section objects survive publisher death even before the first dequeue.
+  // No background worker, remote handles, or file-backed data are necessary.
+  bool pin_data(bool create) {
+    for (uint32_t i = 0; i < kMaxPublishers; ++i) {
+      if (!data[i].pin_section(data_name(i), data_size(), create, &last_error)) {
+        close_data();
+        return false;
+      }
+    }
+    return true;
+  }
+  bool map_writer(uint32_t slot, bool) {
+    if (!writable.open_existing(data_name(slot), &last_error) || writable.size() < data_size())
+      return false;
+    writable_slot = slot;
+    return true;
+  }
+  bool map_reader(uint32_t slot) {
+    return data[slot].map_pinned_read_only(&last_error);
+  }
+#elif defined(NMIPC_LAZY_SEGMENTS)
   bool map_writer(uint32_t slot, bool ready) {
     const auto key = data_name(slot);
     if (!ready) {
@@ -497,7 +518,12 @@ bool open_channel(ChannelImpl* im, const std::string& name,
     im->layout = l;
     im->hdr = reinterpret_cast<ShmHeader*>(im->seg.base());
     im->bytes = static_cast<uint8_t*>(im->seg.base());
-#ifdef NMIPC_LAZY_SEGMENTS
+#if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
+    if (!im->pin_data(true)) {
+      im->seg.close(); im->hdr = nullptr; im->bytes = nullptr;
+      return false;
+    }
+#elif defined(NMIPC_LAZY_SEGMENTS)
     // A new control lifetime cannot inherit abandoned files from an earlier
     // lifetime (notably Windows, where the control vanishes on last close).
     if (!im->remove_data_backings()) {
@@ -517,7 +543,9 @@ bool open_channel(ChannelImpl* im, const std::string& name,
     }
 #endif
     if (!init_fresh_segment(im, l, im->options)) {
-#ifdef NMIPC_LAZY_SEGMENTS
+#if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
+      im->close_data();
+#elif defined(NMIPC_LAZY_SEGMENTS)
       im->remove_data_backings();
 #elif defined(NMIPC_SEGMENTED)
       im->close_data();
@@ -531,7 +559,12 @@ bool open_channel(ChannelImpl* im, const std::string& name,
     }
   }
 
-#if defined(NMIPC_SEGMENTED) && !defined(NMIPC_LAZY_SEGMENTS)
+#if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
+  if (attached && !im->pin_data(false)) {
+    im->seg.close(); im->hdr = nullptr; im->bytes = nullptr;
+    return false;
+  }
+#elif defined(NMIPC_SEGMENTED) && !defined(NMIPC_LAZY_SEGMENTS)
   if (attached && !im->map_data(false)) {
     im->seg.close();
     im->hdr = 0;
@@ -545,7 +578,7 @@ bool open_channel(ChannelImpl* im, const std::string& name,
 
 void close_channel(ChannelImpl* im) {
   im->metadata_lock.reset();
-#ifdef NMIPC_LAZY_SEGMENTS
+#if defined(NMIPC_LAZY_SEGMENTS) && !(defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS))
   im->close_data();
   im->seg.close();
 #elif defined(NMIPC_SEGMENTED)
@@ -906,7 +939,9 @@ Channel::Stats stats_impl(const ChannelImpl* im) {
   s.active_subscribers =
       popcount64(h->active_sub_mask.load(std::memory_order_acquire));
   s.total_published = h->publish_seq.load(std::memory_order_relaxed);
-#ifdef NMIPC_LAZY_SEGMENTS
+#if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
+  s.data_segments = kMaxPublishers;
+#elif defined(NMIPC_LAZY_SEGMENTS)
   s.data_segments = popcount64(h->data_ready_mask.load(std::memory_order_acquire));
 #elif defined(NMIPC_SEGMENTED)
   s.data_segments = kMaxPublishers;
@@ -917,8 +952,16 @@ Channel::Stats stats_impl(const ChannelImpl* im) {
   for (uint32_t i = 0; i < kMaxPublishers; ++i)
     if (im->data[i].is_open()) ++s.local_data_mappings;
   if (im->writable.is_open()) ++s.local_data_mappings;
+#ifdef _WIN32
+  for (uint32_t i = 0; i < kMaxPublishers; ++i)
+    if (im->data[i].has_handle()) ++s.local_data_handles;
+  if (im->writable.has_handle()) ++s.local_data_handles;
+#endif
 #else
   s.local_data_mappings = 1;
+#ifdef _WIN32
+  s.local_data_handles = 1;
+#endif
 #endif
   return s;
 }
@@ -976,7 +1019,9 @@ Channel::ReclaimReport Channel::reclaim(const std::string& name) {
 bool Channel::destroy(const std::string& name) {
   const std::string shm = detail::shm_name_for_channel(name);
   bool ok = os::SharedMemory::unlink(shm);
-#ifdef NMIPC_LAZY_SEGMENTS
+#if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
+  // All named section objects disappear on the last handle/view close.
+#elif defined(NMIPC_LAZY_SEGMENTS)
   for (uint32_t i = 0; i < kMaxPublishers; ++i)
     if (!os::SharedMemory::unlink_data(shm + "_data_" + std::to_string(i))) ok = false;
 #elif defined(NMIPC_SEGMENTED)

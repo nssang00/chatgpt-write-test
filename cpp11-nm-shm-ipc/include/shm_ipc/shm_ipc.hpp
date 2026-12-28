@@ -65,7 +65,9 @@ static const uint32_t kInitInitializing = 1;
 static const uint32_t kInitReady = 2;
 
 static const uint32_t kMagic = 0x53484D49u;  // 'SHMI'
-#ifdef NMIPC_LAZY_SEGMENTS
+#ifdef NMIPC_HANDLE_SEGMENTS
+static const uint32_t kVersion = 7u;
+#elif defined(NMIPC_LAZY_SEGMENTS)
 static const uint32_t kVersion = 6u;
 #elif defined(NMIPC_SEGMENTED)
 static const uint32_t kVersion = 5u;
@@ -203,10 +205,12 @@ class Channel {
     // payload mappings held by the endpoint providing this snapshot.
     uint32_t data_segments;
     uint32_t local_data_mappings;
+    // Windows section handles, including unmapped pins; zero on POSIX.
+    uint32_t local_data_handles;
     Stats()
         : free_chunks(0), loaned_chunks(0), published_chunks(0),
           active_publishers(0), active_subscribers(0), total_published(0),
-          data_segments(0), local_data_mappings(0) {}
+          data_segments(0), local_data_mappings(0), local_data_handles(0) {}
   };
 
   struct ReclaimReport {

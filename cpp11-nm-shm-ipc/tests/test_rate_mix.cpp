@@ -9,6 +9,11 @@
 namespace ipc = shm_ipc::typed;
 struct Msg { uint32_t source, seq; uint64_t checksum; };
 const unsigned messages = 60, total = 2 * messages;
+#if defined(NMIPC_SEGMENTED) || defined(NMIPC_RATE_COMPARE)
+const unsigned pool = 2048, quota = 32;
+#else
+const unsigned pool = 128, quota = 0;
+#endif
 uint64_t digest(unsigned s, unsigned q) { return (uint64_t(s) << 32) ^ q ^ 0x7385abULL; }
 int worker(const std::string& role, const std::string& name, unsigned id,
            const std::string& ready, const std::string& go) {
@@ -79,7 +84,7 @@ int main(int argc,char** argv){
   if(argc==6)return worker(argv[1],argv[2],parse_int(argv[3]),argv[4],argv[5]);
   Cleanup c;
   shm_ipc::Channel admin;
-  REQUIRE(admin.open(c.name,shm_ipc::ChannelOptions(128,sizeof(Msg),16)));
+  REQUIRE(admin.open(c.name,shm_ipc::ChannelOptions(pool,sizeof(Msg),16,quota)));
   const auto exe=current_executable_path(argv[0]);
   for(unsigned role=0;role<2;++role)for(unsigned i=0;i<(role==0?2u:3u);++i){
     const auto ready=unique_flag_file("rate_ready");
@@ -93,7 +98,7 @@ int main(int argc,char** argv){
   write_marker(c.go+".done");
   for(unsigned i=2;i<5;++i){int code=-1;REQUIRE(wait_child_timeout(c.children[i],30000,&code)&&code==0);}
   const auto st=admin.stats();
-  CHECK(st.free_chunks==128&&st.loaned_chunks==0&&st.published_chunks==0);
+  CHECK(st.free_chunks==pool&&st.loaned_chunks==0&&st.published_chunks==0);
   CHECK(st.active_publishers==0&&st.active_subscribers==0);
   return g_failures?1:0;
 }

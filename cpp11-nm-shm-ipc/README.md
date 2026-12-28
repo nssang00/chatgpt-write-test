@@ -489,3 +489,31 @@ ctest --test-dir build-ab -C Release -V -L lazy_functional
 ctest --test-dir build-ab -C Release -V -L lazy_fault
 ctest --test-dir build-ab -C Release -V -R "^(ab_benchmark_b|lazy_benchmark_b2)$"
 ```
+
+### B3 experiment: handle-only Windows section pins
+
+Build with `-DNMIPC_BUILD_AB=ON`, then link `nmipc_handles`. A, B1 and B2
+remain separate comparison targets; B3 uses the v7b namespace and version 7.
+The public typed API and segmented per-publisher capacity remain unchanged.
+
+* Windows: the topic's 64 named pagefile-backed data sections are created at
+  initial topic creation with `CreateFileMapping(INVALID_HANDLE_VALUE, ...)`.
+  Every attached endpoint holds 64 **read-only section handles**, but initially
+  maps no payload. A publisher maps only its own slot writable (one additional
+  handle); subscribers map a slot read-only only on first dequeue. Even a
+  passive subscriber with no mapped payload keeps queued data available after
+  publisher death. No temporary payload file, remote handle duplication,
+  background worker, pipe or broker. Handles/views vanish on last close.
+* Linux: same on-demand POSIX SHM backing and lazy view mapping as B2.
+* Tradeoff: Windows allocates all 64 section objects at topic initialization;
+  pagefile commit reservation is not lazy. Handle count is per endpoint (not
+  per process); one subscriber holds 64 handles even with one publisher.
+  Subscriber views are cached until close. The common control lock remains.
+  This is not durable messaging and does not promise survival after all
+  endpoints exit or a machine restart.
+* `Stats::local_data_handles` measures Windows payload section handles only,
+  not process handle count or memory consumption. `data_segments` measures
+  physical backing count (64 in Windows B3, lazy on Linux).
+* CI compares A/B1/B2/B3 on the same runners with identical benchmark and
+  scale options; capacity, lazy lifetime, slow and paused subscribers, crash
+  recovery, exact slot reuse, and Windows section cleanup are checked.

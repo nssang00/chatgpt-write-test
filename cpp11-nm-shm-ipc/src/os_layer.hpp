@@ -35,7 +35,10 @@ class SharedMemory {
   // (named mappings disappear when the last handle closes).
   static bool unlink(const std::string& shm_name);
 
-#ifdef NMIPC_LAZY_SEGMENTS
+#if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
+  bool pin_section(const std::string& name, uint64_t size, bool create, std::string* error);
+  bool map_pinned_read_only(std::string* error);
+#elif defined(NMIPC_LAZY_SEGMENTS)
   // Persistent until explicit cleanup, even if every data mapping closes.
   bool create_data(const std::string& name, uint64_t size, std::string* error);
   bool open_data(const std::string& name, uint64_t size, std::string* error, bool read_only);
@@ -45,6 +48,9 @@ class SharedMemory {
   void* base() const { return base_; }
   uint64_t size() const { return size_; }
   bool is_open() const { return base_ != 0; }
+#ifdef _WIN32
+  bool has_handle() const { return mapping_ != 0; }
+#endif
 
  private:
   void* base_;
