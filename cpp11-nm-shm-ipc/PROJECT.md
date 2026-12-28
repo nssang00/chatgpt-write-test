@@ -12,4 +12,4 @@
   compare backing bytes and RTT to B3.
 - Build: cmake -S . -B build -DNMIPC_BUILD_AB=ON -DCMAKE_BUILD_TYPE=Release
 - CI: cpp11-ipc-reserve.yml; original default regression is cpp11-ipc-ci.yml.
-- Test-injected allocation failure is not a real system-wide OOM test.
+- Windows test-injected allocation failure is not a real system-wide OOM test. Linux also runs a real ENOSPC test only in a private 8 MiB tmpfs mount.

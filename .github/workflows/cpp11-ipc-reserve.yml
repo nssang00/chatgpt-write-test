@@ -26,6 +26,9 @@ jobs:
         run: cmake --build build-ab --config Release --target test_handles_lifecycle test_handles_lifecycle_b4
       - name: B3/B4 growth and correctness
         run: ctest --test-dir build-ab -C Release -V -R "^(reserve_(growth_b[34]|failure_b4|lifetime_b4|isolation_b4|scale16_b4|scale32_b4|scale64_b4|grouped_b4|churn12345_b4|churn67890_b4|rate_b4|section_lifecycle_b4)|handles_(lifetime_b3|isolation_b3|scale16_b3|scale32_b3|scale64_b3|grouped_b3|churn12345_b3|churn67890_b3|section_lifecycle)|compare_rate_b3)$" --repeat until-fail:3
+      - name: Real Linux ENOSPC in private tmpfs
+        if: runner.os == 'Linux'
+        run: sudo unshare --mount --propagation private sh -c 'mount -t tmpfs -o size=8m tmpfs /dev/shm && exec "$1" --real-enospc' sh "$PWD/build-ab/test_commit_failure_b4"
       - name: B4 deterministic crash recovery
         run: ctest --test-dir build-ab -C Release -V -L reserve_fault
       - name: B3/B4 benchmark
