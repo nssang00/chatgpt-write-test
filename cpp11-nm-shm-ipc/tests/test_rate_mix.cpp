@@ -10,7 +10,9 @@ namespace ipc = shm_ipc::typed;
 struct Msg { uint32_t source, seq; uint64_t checksum; };
 const unsigned messages = 60, total = 2 * messages;
 #if defined(NMIPC_SEGMENTED) || defined(NMIPC_RATE_COMPARE)
-const unsigned pool = 2048, quota = 32;
+// Each source sends 60 distinct samples; asynchronous queues may retain disjoint
+// subsets. Reserve at least all 60 so this checks FIFO overflow, not pool exhaustion.
+const unsigned pool = 4096, quota = 64;
 #else
 const unsigned pool = 128, quota = 0;
 #endif
