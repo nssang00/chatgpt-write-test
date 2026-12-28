@@ -65,7 +65,11 @@ static const uint32_t kInitInitializing = 1;
 static const uint32_t kInitReady = 2;
 
 static const uint32_t kMagic = 0x53484D49u;  // 'SHMI'
+#ifdef NMIPC_SEGMENTED
+static const uint32_t kVersion = 5u;
+#else
 static const uint32_t kVersion = 4u;
+#endif
 static const uint32_t kOwnerNone = 0xFFFFFFFFu;
 
 // Runtime options used when a channel segment is first created. Attachers read

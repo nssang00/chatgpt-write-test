@@ -1,0 +1,32 @@
+name: cpp11-ipc-ab
+on:
+  push:
+    branches: ['experiment/publisher-segments']
+    paths:
+      - 'cpp11-nm-shm-ipc/**'
+      - '.github/workflows/cpp11-ipc-ab.yml'
+  workflow_dispatch:
+jobs:
+  compare:
+    name: A/B comparison / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure both backends
+        run: cmake -S cpp11-nm-shm-ipc -B build-ab -DCMAKE_BUILD_TYPE=Release -DNMIPC_BUILD_AB=ON
+      - name: Build comparison targets
+        run: cmake --build build-ab --config Release --parallel 4 --target test_ab_isolation_a test_ab_isolation_b test_process_scale test_process_scale_b test_max_endpoints test_max_endpoints_b test_process_churn test_process_churn_b benchmark_ipc benchmark_ipc_b test_fault_injection_b
+      - name: A/B correctness, isolation, scale and restart
+        run: ctest --test-dir build-ab -C Release -V -L ab_functional --repeat until-fail:3
+      - name: B deterministic crash recovery
+        run: ctest --test-dir build-ab -C Release -V -L ab_fault
+      - name: A/B latency and throughput (informational)
+        run: ctest --test-dir build-ab -C Release -V -L ab_benchmark
+      - name: Clean experiment objects
+        if: always() && runner.os == 'Linux'
+        run: rm -f /dev/shm/shm_ipc_v5b_* /dev/shm/shm_ipc_v4_* 2>/dev/null || true

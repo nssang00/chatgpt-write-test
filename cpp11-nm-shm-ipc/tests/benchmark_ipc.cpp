@@ -73,6 +73,10 @@ template<unsigned N> bool roundtrip(const std::string& exe) {
   const auto name = unique_channel("bench_rt");
   const auto marker = unique_flag_file("bench_rt");
   remove_marker(marker);
+  shm_ipc::Channel req_anchor, res_anchor;
+  shm_ipc::ChannelOptions options(64, N, 8);
+  if (!req_anchor.open(name + "_req", options) ||
+      !res_anchor.open(name + "_res", options)) return false;
   ipc::Publisher<Message<N>> requests;
   ipc::Subscriber<Message<N>> replies;
   if (!requests.open(name + "_req", 8) || !replies.open(name + "_res", 8)) return false;
@@ -92,6 +96,7 @@ template<unsigned N> bool roundtrip(const std::string& exe) {
   close_child(p);
   remove_marker(marker);
   requests.close(); replies.close();
+  req_anchor.close(); res_anchor.close();
   shm_ipc::Channel::destroy(name + "_req");
   shm_ipc::Channel::destroy(name + "_res");
   if (ok) {

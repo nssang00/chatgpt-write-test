@@ -49,7 +49,13 @@ bool open(std::shared_ptr<Endpoint>& ep, std::string& error,
   }
   uint32_t ring = 2;
   while (ring < depth) ring *= 2;
+  #ifdef NMIPC_SEGMENTED
+  // Experimental B: at least one reserved chunk in every publisher slot.
+  ChannelOptions opts(ring * 2 < kMaxPublishers ? kMaxPublishers : ring * 2,
+                      Message<T>::bytes(), ring);
+#else
   ChannelOptions opts(ring * 2, Message<T>::bytes(), ring);
+#endif
   Channel anchor;
   if (!anchor.open(name, opts)) {
     error = anchor.last_error();

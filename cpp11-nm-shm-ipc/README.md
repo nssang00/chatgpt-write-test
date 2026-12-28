@@ -376,3 +376,57 @@ ctest --test-dir cpp11-nm-shm-ipc/build -C Release -L process_churn -V
 The normal Linux/Windows compiler matrix runs both seeds once and repeats
 each three more times. UBSan runs both once. This is a short bounded stress
 test, not long-duration soak or a guarantee of lossless delivery during a crash.
+
+## Experimental A/B: separate publisher data segments
+
+Branch `experiment/publisher-segments`, opt-in `-DNMIPC_BUILD_AB=ON`.
+The normal `nmipc` library and v4 namespace remain A, while
+`nmipc_segmented` (v5b namespace) is B. Do not mix libraries for one
+logical channel; they intentionally create different objects.
+
+B has a single control SHM with the existing crash journal, descriptor
+table and subscriber FIFOs. The total configured chunk count is divided
+equally into 64 fixed publisher-slot partitions. It must be a positive
+multiple of 64; the fourth option may further reduce the per-slot
+capacity, and zero selects the partition size. The typed API retains
+its signature and rounds a small pool up to 64 chunks. For equal-budget
+tests, both backends use identical total chunk counts. In B unused
+publisher slots reserve their partition; the default 512 chunks allows
+only 8 per slot. This is a deliberate experimental policy, not a
+production recommendation or a drop-in capacity-equivalent replacement.
+
+Each partition has a distinct OS SHM object. Each attached endpoint
+pins all 64 data mappings as read-only, including unused slots, so
+committed samples survive publisher death even with Windows pagefile
+mappings. A publisher additionally maps its own partition read-write.
+The v4 generation/reference rules prevent reusing retained old samples.
+The OS view protects accidental subscriber payload writes; it is not
+a sandbox or authorization boundary. Control metadata is still shared
+and writable, and the common transaction lock is retained to isolate
+the effects of physical separation from a lock redesign. An alive but
+hung lock owner can still block the topic. A last-holder crash exactly
+during a new attach can fail that attach; retry after all incomplete
+mappings close. Linux objects persist until explicit channel destroy
+(as in A); destroy only with all endpoints closed. B reserves 64 views
+per attached endpoint (plus one writer view), which is deliberately
+measured as part of this conservative lifetime scheme. Lazy mapping
+and split metadata locks remain future work.
+
+Run:
+```sh
+cmake -S . -B build-ab -DNMIPC_BUILD_AB=ON
+cmake --build build-ab --config Release --parallel
+ctest --test-dir build-ab -C Release -V -L ab_functional
+ctest --test-dir build-ab -C Release -V -L ab_fault
+ctest --test-dir build-ab -C Release -V -L ab_benchmark
+```
+
+A/B use the same process-scale, grouped endpoint, live kill/restart and
+benchmark sources. The isolation test compares automatic capacity and
+matched 4-chunk quota (256 total chunks), verifies retained samples
+after exact slot reuse, and deliberately attempts an illegal payload
+write in a sacrificial subscriber (A permits the write, B faults and
+other subscribers see intact data). B fault diagnostics adapt the pool
+size to 8 chunks/slot and omit the A-specific global-pool saturation case.
+The 64:64 scale and churn tests hold the same total memory and FIFO
+configuration. Timings are informational, not latency guarantees.

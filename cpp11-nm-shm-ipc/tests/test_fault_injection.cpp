@@ -16,7 +16,11 @@ struct Msg { uint64_t seq; uint64_t check; };
 namespace {
 std::string stop_point, reached_file;
 const uint32_t depth = 4;
+#ifdef NMIPC_SEGMENTED
+const uint32_t pool_size = depth * 2 * shm_ipc::kMaxPublishers;
+#else
 const uint32_t pool_size = depth * 2;
+#endif
 
 Msg message(uint64_t seq) {
   Msg m = {seq, seq ^ 0x789abcdeULL};
@@ -183,7 +187,7 @@ int run_case(const std::string& exe, const std::string& point) {
   if (point == "repeated_publish_crash_exhaustion") {
     // Check that multiple interrupted fanouts cannot permanently consume the
     // pool. Continue through every crash even after detecting a leak.
-    for (uint32_t i = 0; i < pool_size; ++i) {
+    for (uint32_t i = 0; i < depth * 2; ++i) {
       Child child(exe, name, "pub_marked_published");
       REQUIRE(child.kill_at_point());
       const auto report = admin.reclaim_dead_peers();

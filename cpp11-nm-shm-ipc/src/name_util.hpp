@@ -7,6 +7,12 @@
 namespace shm_ipc {
 namespace detail {
 
+#ifdef NMIPC_SEGMENTED
+#define NMIPC_OBJECT_PREFIX "shm_ipc_v5b_"
+#else
+#define NMIPC_OBJECT_PREFIX "shm_ipc_v4_"
+#endif
+
 inline uint64_t fnv1a64(const std::string& s) {
   uint64_t h = 1469598103934665603ull;
   for (std::string::const_iterator it = s.begin(); it != s.end(); ++it) {
@@ -49,9 +55,9 @@ inline std::string channel_token(const std::string& channel) {
 inline std::string shm_name_for_channel(const std::string& channel) {
   const std::string token = channel_token(channel);
 #ifdef _WIN32
-  return "Local\\shm_ipc_v4_" + token;
+  return "Local\\" NMIPC_OBJECT_PREFIX + token;
 #else
-  return "/shm_ipc_v4_" + token;
+  return "/" NMIPC_OBJECT_PREFIX + token;
 #endif
 }
 
@@ -59,7 +65,7 @@ inline std::string lock_path_for_channel(const std::string& channel,
                                          const char* suffix) {
 #ifndef _WIN32
   const std::string dir("/tmp");
-  return dir + "/shm_ipc_v4_" + channel_token(channel) + "_" + suffix + ".lock";
+  return dir + "/" NMIPC_OBJECT_PREFIX + channel_token(channel) + "_" + suffix + ".lock";
 #else
   (void)channel;
   (void)suffix;
@@ -70,10 +76,11 @@ inline std::string lock_path_for_channel(const std::string& channel,
 #ifdef _WIN32
 inline std::string win_mutex_name(const std::string& channel,
                                   const std::string& kind_suffix) {
-  return "Local\\shm_ipc_v4_" + channel_token(channel) + "_" + kind_suffix;
+  return "Local\\" NMIPC_OBJECT_PREFIX + channel_token(channel) + "_" + kind_suffix;
 }
 #endif
 
+#undef NMIPC_OBJECT_PREFIX
 } // namespace detail
 } // namespace shm_ipc
 

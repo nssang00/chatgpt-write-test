@@ -25,11 +25,11 @@ class SharedMemory {
 
   // Try to map an already-existing segment. Returns false if it does not exist
   // (or cannot be opened/mapped).
-  bool open_existing(const std::string& shm_name, std::string* error);
+  bool open_existing(const std::string& shm_name, std::string* error, bool read_only = false);
 
   // Create a brand new segment with the given size. Refuse an existing
   // object to prevent reinitializing a live mapping.
-  bool create(const std::string& shm_name, uint64_t size, std::string* error);
+  bool create(const std::string& shm_name, uint64_t size, std::string* error, bool read_only = false);
 
   // Remove the global name of the segment. POSIX: shm_unlink. Windows: no-op
   // (named mappings disappear when the last handle closes).

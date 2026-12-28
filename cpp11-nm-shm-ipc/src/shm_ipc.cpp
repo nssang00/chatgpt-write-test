@@ -59,7 +59,9 @@ Layout compute_layout(const ChannelOptions& o) {
   l.chunk_desc_offset = off;
   off = align_up(off + static_cast<uint64_t>(o.num_chunks) * sizeof(ChunkDesc), 64);
   l.chunk_data_offset = off;
+#ifndef NMIPC_SEGMENTED
   off = align_up(off + static_cast<uint64_t>(o.num_chunks) * chunk_stride(o.chunk_size), 64);
+#endif
   l.ring_meta_offset = off;
   off = align_up(off + static_cast<uint64_t>(kMaxSubscribers) * sizeof(RingMeta), 64);
   l.ring_cells_offset = off;
@@ -72,6 +74,11 @@ Layout compute_layout(const ChannelOptions& o) {
 
 bool valid_options(const ChannelOptions& o) {
   if (o.num_chunks == 0 || o.num_chunks > (1u << 20)) return false;
+#ifdef NMIPC_SEGMENTED
+  if (o.num_chunks < kMaxPublishers || o.num_chunks % kMaxPublishers != 0) return false;
+  if (o.publisher_chunk_limit > o.num_chunks / kMaxPublishers) return false;
+  if (uint64_t(o.num_chunks) * chunk_stride(o.chunk_size) > (1ull << 31)) return false;
+#endif
   if (o.publisher_chunk_limit > o.num_chunks) return false;
   if (o.chunk_size < 8 || o.chunk_size > (1u << 20)) return false;
   if (o.ring_capacity < 2 || o.ring_capacity > (1u << 20)) return false;
@@ -168,6 +175,42 @@ struct ChannelImpl {
   ChannelOptions options;
   Layout layout;
   os::SharedMemory seg;
+#ifdef NMIPC_SEGMENTED
+  // All attached endpoints pin read-only views. In particular, Windows
+  // named sections must survive the death of their creating publisher.
+  os::SharedMemory data[kMaxPublishers];
+  os::SharedMemory writable;
+  uint32_t writable_slot = kInvalidSlot;
+  uint32_t slot_capacity() const { return options.num_chunks / kMaxPublishers; }
+  uint64_t data_size() const { return uint64_t(slot_capacity()) * chunk_stride(options.chunk_size); }
+  std::string data_name(uint32_t slot) const {
+    return detail::shm_name_for_channel(name) + "_data_" + std::to_string(slot);
+  }
+  void close_data() {
+    writable.close();
+    writable_slot = kInvalidSlot;
+    for (uint32_t i = 0; i < kMaxPublishers; ++i) data[i].close();
+  }
+  bool map_data(bool create) {
+    for (uint32_t i = 0; i < kMaxPublishers; ++i) {
+      const auto key = data_name(i);
+      if (create) os::SharedMemory::unlink(key);
+      const bool ok = create ? data[i].create(key, data_size(), &last_error, true)
+                             : data[i].open_existing(key, &last_error, true);
+      if (!ok || data[i].size() < data_size()) {
+        close_data();
+        return false;
+      }
+    }
+    return true;
+  }
+  bool map_writer(uint32_t slot) {
+    if (!writable.open_existing(data_name(slot), &last_error) || writable.size() < data_size())
+      return false;
+    writable_slot = slot;
+    return true;
+  }
+#endif
   os::InitLock metadata_lock;
   std::shared_ptr<std::mutex> local_lock;
   ShmHeader* hdr;
@@ -186,8 +229,14 @@ struct ChannelImpl {
     return reinterpret_cast<ChunkDesc*>(bytes + layout.chunk_desc_offset) + i;
   }
   uint8_t* chunk_data(uint32_t i) const {
+#ifdef NMIPC_SEGMENTED
+    const uint32_t slot = i / slot_capacity();
+    const uint64_t off = uint64_t(i % slot_capacity()) * chunk_stride(options.chunk_size);
+    return static_cast<uint8_t*>(data[slot].base()) + off;
+#else
     return bytes + layout.chunk_data_offset +
            static_cast<uint64_t>(i) * chunk_stride(options.chunk_size);
+#endif
   }
   RingMeta* ring_meta(uint32_t s) const {
     return reinterpret_cast<RingMeta*>(bytes + layout.ring_meta_offset) + s;
@@ -402,15 +451,33 @@ bool open_channel(ChannelImpl* im, const std::string& name,
     }
     im->options = requested;
     if (im->options.publisher_chunk_limit == 0) {
+#ifdef NMIPC_SEGMENTED
+      im->options.publisher_chunk_limit = requested.num_chunks / kMaxPublishers;
+#else
       const uint32_t n = requested.num_chunks;
       // Half of the pool plus one transient send, leaving at least one
       // chunk for other publishers whenever the pool has at least two.
       im->options.publisher_chunk_limit = n <= 2 ? 1 : n / 2 + 1;
+#endif
     }
     im->layout = l;
     im->hdr = reinterpret_cast<ShmHeader*>(im->seg.base());
     im->bytes = static_cast<uint8_t*>(im->seg.base());
+#ifdef NMIPC_SEGMENTED
+    if (!im->map_data(true)) {
+      im->seg.close();
+      im->hdr = 0;
+      im->bytes = 0;
+      os::SharedMemory::unlink(shm);
+      for (uint32_t i = 0; i < kMaxPublishers; ++i) os::SharedMemory::unlink(im->data_name(i));
+      return false;
+    }
+#endif
     if (!init_fresh_segment(im, l, im->options)) {
+#ifdef NMIPC_SEGMENTED
+      im->close_data();
+      for (uint32_t i = 0; i < kMaxPublishers; ++i) os::SharedMemory::unlink(im->data_name(i));
+#endif
       im->seg.close();
       im->hdr = 0;
       im->bytes = 0;
@@ -419,13 +486,37 @@ bool open_channel(ChannelImpl* im, const std::string& name,
     }
   }
 
+#ifdef NMIPC_SEGMENTED
+  if (attached && !im->map_data(false)) {
+    im->seg.close();
+    im->hdr = 0;
+    im->bytes = 0;
+    return false;
+  }
+#endif
   init_lock.unlock();
   return true;
 }
 
 void close_channel(ChannelImpl* im) {
   im->metadata_lock.reset();
+#ifdef NMIPC_SEGMENTED
+  // Serialize normal detach against attach, so Windows cannot lose the last
+  // mapping between opening the control segment and pinning the data views.
+  if (im->hdr && im->local_lock) {
+    std::unique_lock<std::mutex> local(*im->local_lock);
+    os::InitLock lock;
+    std::string err;
+    lock.lock(im->name, &err);
+    im->close_data();
+    im->seg.close();
+  } else {
+    im->close_data();
+    im->seg.close();
+  }
+#else
   im->seg.close();
+#endif
   im->hdr = 0;
   im->bytes = 0;
 }
@@ -606,7 +697,12 @@ class MetadataGuard {
   explicit operator bool() const { return held_; }
   uint32_t repaired() const { return repaired_; }
   void finish() {
-    if (!held_) return;
+    if (!held_) {
+#ifndef __linux__
+      if (local_.owns_lock()) local_.unlock();
+#endif
+      return;
+    }
     if (!std::uncaught_exception()) {
       im_->hdr->pending_publish.store(kInvalidChunk, kSC);
       im_->hdr->pending_dequeue_slot.store(kInvalidSlot, kSC);
@@ -767,6 +863,9 @@ Channel::Stats stats_impl(const ChannelImpl* im) {
 Channel::Channel() : impl_(new ChannelImpl()) {}
 
 Channel::~Channel() {
+#ifdef NMIPC_SEGMENTED
+  close_channel(impl_);
+#endif
   delete impl_;
   impl_ = 0;
 }
@@ -809,6 +908,10 @@ Channel::ReclaimReport Channel::reclaim(const std::string& name) {
 bool Channel::destroy(const std::string& name) {
   const std::string shm = detail::shm_name_for_channel(name);
   bool ok = os::SharedMemory::unlink(shm);
+#ifdef NMIPC_SEGMENTED
+  for (uint32_t i = 0; i < kMaxPublishers; ++i)
+    os::SharedMemory::unlink(shm + "_data_" + std::to_string(i));
+#endif
 #ifndef _WIN32
   std::remove(detail::lock_path_for_channel(name, "init").c_str());
   for (uint32_t i = 0; i < kMaxPublishers; ++i) {
@@ -858,6 +961,7 @@ bool Publisher::open(const std::string& channel_name,
   MetadataGuard transaction(im);
   if (!transaction) {
     impl_->last_error = im->last_error;
+    transaction.finish();
     close_channel(im);
     return false;
   }
@@ -875,6 +979,9 @@ bool Publisher::open(const std::string& channel_name,
       os::SlotLock sl;
       if (!sl.try_acquire(channel_name, true, s)) continue;
 
+#ifdef NMIPC_SEGMENTED
+      if (!im->map_writer(s)) continue;
+#endif
       uint32_t new_epoch = (detail::slot_epoch(v) + 1) & 0xFFFFFFu;
       if (new_epoch == 0) new_epoch = 1;
       uint64_t expected = v;
@@ -973,7 +1080,13 @@ uint32_t Publisher::borrow_sized(uint32_t payload_size) {
   MetadataGuard transaction(im);
   if (!transaction) return kInvalidChunk;
   ShmHeader* h = im->hdr;
+#ifdef NMIPC_SEGMENTED
+  const uint32_t n = im->slot_capacity();
+  const uint32_t base = impl_->slot * n;
+#else
   const uint32_t n = im->options.num_chunks;
+  const uint32_t base = 0;
+#endif
   const uint32_t hint = h->chunk_hint.fetch_add(1, std::memory_order_relaxed);
   const uint32_t start = hint % n;
   // Bounded periodic liveness sweep plus immediate retry on pool exhaustion.
@@ -986,7 +1099,7 @@ uint32_t Publisher::borrow_sized(uint32_t payload_size) {
       return kInvalidChunk;
     }
     for (uint32_t k = 0; k < n; ++k) {
-      const uint32_t i = (start + k) % n;
+      const uint32_t i = base + (start + k) % n;
       ChunkDesc* d = im->chunk_desc(i);
       uint64_t cur = d->state_owner.load(std::memory_order_relaxed);
       if (detail::chunk_state(cur) != kChunkFree) continue;
@@ -1010,7 +1123,13 @@ void* Publisher::payload_raw(uint32_t chunk_idx) {
   if (!impl_ || !impl_->open) return 0;
   ChannelImpl* im = &impl_->channel;
   if (chunk_idx >= im->options.num_chunks) return 0;
+#ifdef NMIPC_SEGMENTED
+  if (chunk_idx / im->slot_capacity() != im->writable_slot) return 0;
+  return static_cast<uint8_t*>(im->writable.base()) +
+         uint64_t(chunk_idx % im->slot_capacity()) * chunk_stride(im->options.chunk_size);
+#else
   return im->chunk_data(chunk_idx);
+#endif
 }
 
 bool Publisher::publish(uint32_t chunk_idx, uint32_t payload_size,
@@ -1166,6 +1285,7 @@ bool Subscriber::open(const std::string& channel_name,
   MetadataGuard transaction(im);
   if (!transaction) {
     impl_->last_error = im->last_error;
+    transaction.finish();
     close_channel(im);
     return false;
   }

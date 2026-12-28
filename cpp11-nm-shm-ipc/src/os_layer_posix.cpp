@@ -74,9 +74,9 @@ void SharedMemory::close() {
 }
 
 bool SharedMemory::open_existing(const std::string& shm_name,
-                                 std::string* error) {
+                                 std::string* error, bool read_only) {
   close();
-  int fd = ::shm_open(shm_name.c_str(), O_RDWR, 0666);
+  int fd = ::shm_open(shm_name.c_str(), read_only ? O_RDONLY : O_RDWR, 0666);
   if (fd < 0) {
     if (error) *error = "shm_open existing failed: " + errno_string(errno);
     return false;
@@ -96,7 +96,7 @@ bool SharedMemory::open_existing(const std::string& shm_name,
     ::shm_unlink(shm_name.c_str());
     return false;
   }
-  void* p = ::mmap(0, static_cast<size_t>(st.st_size), PROT_READ | PROT_WRITE,
+  void* p = ::mmap(0, static_cast<size_t>(st.st_size), PROT_READ | (read_only ? 0 : PROT_WRITE),
                    MAP_SHARED, fd, 0);
   if (p == MAP_FAILED) {
     if (error) *error = "mmap failed: " + errno_string(errno);
@@ -110,7 +110,7 @@ bool SharedMemory::open_existing(const std::string& shm_name,
 }
 
 bool SharedMemory::create(const std::string& shm_name, uint64_t size,
-                          std::string* error) {
+                          std::string* error, bool read_only) {
   close();
   int fd = ::shm_open(shm_name.c_str(), O_RDWR | O_CREAT | O_EXCL, 0666);
   if (fd < 0) {
@@ -125,7 +125,7 @@ bool SharedMemory::create(const std::string& shm_name, uint64_t size,
     ::shm_unlink(shm_name.c_str());
     return false;
   }
-  void* p = ::mmap(0, static_cast<size_t>(size), PROT_READ | PROT_WRITE,
+  void* p = ::mmap(0, static_cast<size_t>(size), PROT_READ | (read_only ? 0 : PROT_WRITE),
                    MAP_SHARED, fd, 0);
   if (p == MAP_FAILED) {
     if (error) *error = "mmap failed: " + errno_string(errno);

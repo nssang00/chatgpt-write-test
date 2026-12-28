@@ -163,3 +163,73 @@ foreach(point ${IPC_FAULT_POINTS})
 endforeach()
 
 endif() # NMIPC_BUILD_FAULT_TESTS
+
+# Experimental, side-by-side A/B targets. The default production library is A.
+option(NMIPC_BUILD_AB "Build experimental segmented backend and comparison tests" OFF)
+if(NMIPC_BUILD_AB)
+function(add_segmented_library target)
+  add_library(${target} STATIC src/shm_ipc.cpp)
+  target_compile_definitions(${target} PUBLIC NMIPC_SEGMENTED)
+  target_include_directories(${target} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(${target} PUBLIC Threads::Threads)
+  if(WIN32)
+    target_sources(${target} PRIVATE src/os_layer_win32.cpp)
+    target_compile_definitions(${target} PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+  else()
+    target_sources(${target} PRIVATE src/os_layer_posix.cpp)
+    if(RT_LIBRARY)
+      target_link_libraries(${target} PUBLIC ${RT_LIBRARY})
+    endif()
+  endif()
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4 /wd4324)
+  else()
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+endfunction()
+add_segmented_library(nmipc_segmented)
+function(add_ab_exe target source lib)
+  add_executable(${target} tests/${source}.cpp tests/process_util.cpp)
+  target_link_libraries(${target} PRIVATE ${lib})
+endfunction()
+add_ab_exe(test_ab_isolation_a test_ab_isolation nmipc)
+add_ab_exe(test_ab_isolation_b test_ab_isolation nmipc_segmented)
+add_ab_exe(test_process_scale_b test_process_scale nmipc_segmented)
+add_ab_exe(test_process_churn_b test_process_churn nmipc_segmented)
+add_ab_exe(test_max_endpoints_b test_max_endpoints nmipc_segmented)
+add_ab_exe(benchmark_ipc_b benchmark_ipc nmipc_segmented)
+foreach(variant a b)
+  add_test(NAME ab_isolation_${variant} COMMAND test_ab_isolation_${variant})
+  if(variant STREQUAL "a")
+    set(suffix "")
+  else()
+    set(suffix "_b")
+  endif()
+  add_test(NAME ab_scale16_${variant} COMMAND test_process_scale${suffix} 16 4)
+  add_test(NAME ab_scale32_${variant} COMMAND test_process_scale${suffix} 32 8)
+  add_test(NAME ab_scale64_${variant} COMMAND test_process_scale${suffix} 64 64)
+  add_test(NAME ab_grouped_${variant} COMMAND test_max_endpoints${suffix})
+  add_test(NAME ab_churn12345_${variant} COMMAND test_process_churn${suffix} 12345)
+  add_test(NAME ab_churn67890_${variant} COMMAND test_process_churn${suffix} 67890)
+  add_test(NAME ab_benchmark_${variant} COMMAND benchmark_ipc${suffix})
+  set_tests_properties(ab_isolation_${variant} ab_scale16_${variant}
+    ab_scale32_${variant} ab_scale64_${variant} ab_grouped_${variant}
+    ab_churn12345_${variant} ab_churn67890_${variant}
+    PROPERTIES TIMEOUT 360 LABELS ab_functional)
+  set_tests_properties(ab_benchmark_${variant} PROPERTIES TIMEOUT 180 LABELS ab_benchmark)
+endforeach()
+
+# Adapted instruction-boundary crash checks with an equal 8-chunk per-slot B
+# quota. The A-only global saturation case is not equivalent for partitions.
+add_segmented_library(nmipc_segmented_fault)
+target_compile_definitions(nmipc_segmented_fault PRIVATE NMIPC_TEST_FAULTS)
+add_ab_exe(test_fault_injection_b test_fault_injection nmipc_segmented_fault)
+foreach(point init_before_ready init_object_created pub_slot_claimed sub_slot_claimed
+    pub_mask_set pub_quota_claimed pub_marked_published pub_ring_reserved
+    pub_first_enqueued pub_fanout_complete sub_dequeue_reserved sub_last_reader_cleared
+    sub_quota_freed sub_close_unadvertised repeated_restart repeated_sub_restart
+    repeated_publish_crash_exhaustion recovery_crash reclaim_crash automatic_repair)
+  add_test(NAME ab_fault_${point} COMMAND test_fault_injection_b ${point})
+  set_tests_properties(ab_fault_${point} PROPERTIES TIMEOUT 360 LABELS ab_fault)
+endforeach()
+endif()

@@ -61,14 +61,14 @@ void SharedMemory::close() {
 }
 
 bool SharedMemory::open_existing(const std::string& shm_name,
-                                 std::string* error) {
+                                 std::string* error, bool read_only) {
   close();
-  HANDLE h = ::OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, shm_name.c_str());
+  HANDLE h = ::OpenFileMappingA(read_only ? FILE_MAP_READ : FILE_MAP_ALL_ACCESS, FALSE, shm_name.c_str());
   if (h == 0) {
     if (error) *error = "OpenFileMapping failed: " + win_error(::GetLastError());
     return false;
   }
-  void* view = ::MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+  void* view = ::MapViewOfFile(h, read_only ? FILE_MAP_READ : FILE_MAP_ALL_ACCESS, 0, 0, 0);
   if (view == 0) {
     if (error) *error = "MapViewOfFile failed: " + win_error(::GetLastError());
     ::CloseHandle(h);
@@ -84,7 +84,7 @@ bool SharedMemory::open_existing(const std::string& shm_name,
 }
 
 bool SharedMemory::create(const std::string& shm_name, uint64_t size,
-                          std::string* error) {
+                          std::string* error, bool read_only) {
   close();
   DWORD high = static_cast<DWORD>(size >> 32);
   DWORD low = static_cast<DWORD>(size & 0xFFFFFFFFull);
@@ -101,7 +101,7 @@ bool SharedMemory::create(const std::string& shm_name, uint64_t size,
     return false;
   }
   NMIPC_FAULT("init_object_created");
-  void* view = ::MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, static_cast<SIZE_T>(size));
+  void* view = ::MapViewOfFile(h, read_only ? FILE_MAP_READ : FILE_MAP_ALL_ACCESS, 0, 0, static_cast<SIZE_T>(size));
   if (view == 0) {
     if (error) *error = "MapViewOfFile failed: " + win_error(::GetLastError());
     ::CloseHandle(h);
