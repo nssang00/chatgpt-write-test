@@ -142,6 +142,30 @@ int run_case(const std::string& exe, const std::string& point) {
   REQUIRE(admin.open(name, shm_ipc::ChannelOptions(pool_size, sizeof(Msg), depth)));
   ipc::Subscriber<Msg> first, second;
   ipc::Publisher<Msg> survivor;
+#ifdef NMIPC_CAPACITY_OPTIONS
+  if (point == "logical_fifo_crash") {
+    const ipc::TopicOptions options(pool_size / shm_ipc::kMaxPublishers, depth);
+    REQUIRE(first.open(name, options, 3));
+    REQUIRE(second.open(name, options, 2));
+    REQUIRE(survivor.open(name, options));
+    REQUIRE(survivor.publish(message(10)).delivered == 2);
+    REQUIRE(survivor.publish(message(11)).delivered == 2);
+    Child child(exe, name, "pub_ring_reserved");
+    REQUIRE(child.kill_at_point());
+    REQUIRE(admin.reclaim_dead_peers().dead_publishers == 1);
+    REQUIRE(survivor.publish(message(12)).delivered == 1);
+    REQUIRE(survivor.publish(message(13)).delivered == 0);
+    REQUIRE(receive_exact(first, 10, "first"));
+    REQUIRE(receive_exact(first, 11, "first"));
+    REQUIRE(receive_exact(first, 12, "first"));
+    REQUIRE(!first.take());
+    REQUIRE(receive_exact(second, 10, "second"));
+    REQUIRE(receive_exact(second, 11, "second"));
+    REQUIRE(!second.take());
+    verify_pool(admin);
+    return g_failures ? 1 : 0;
+  }
+#endif
   REQUIRE(first.open(name, depth));
   REQUIRE(second.open(name, depth));
   REQUIRE(survivor.open(name, depth));

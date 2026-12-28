@@ -18,6 +18,17 @@ struct PublishResult {
   explicit operator bool() const { return accepted; }
 };
 
+#ifdef NMIPC_CAPACITY_OPTIONS
+// Per-topic bounds, independent of message size and each other.
+// Each publisher owns at most publisher_capacity outstanding messages.
+struct TopicOptions {
+  uint32_t publisher_capacity;
+  uint32_t subscriber_queue_depth;
+  TopicOptions(uint32_t capacity = 32, uint32_t depth = 32)
+      : publisher_capacity(capacity), subscriber_queue_depth(depth) {}
+};
+#endif
+
 namespace detail {
 template<class T> struct Message {
   static_assert(std::is_trivial<T>::value && std::is_standard_layout<T>::value,
@@ -75,6 +86,60 @@ bool open(std::shared_ptr<Endpoint>& ep, std::string& error,
   error.clear();
   return true;
 }
+#ifdef NMIPC_CAPACITY_OPTIONS
+inline bool open_endpoint(shm_ipc::Publisher& ep, const std::string& name,
+                          const ChannelOptions& options, uint32_t) {
+  return ep.open(name, options);
+}
+inline bool open_endpoint(shm_ipc::Subscriber& ep, const std::string& name,
+                          const ChannelOptions& options, uint32_t depth) {
+  return ep.open(name, options, depth);
+}
+
+template<class T, class Endpoint>
+bool open_capacity(std::shared_ptr<Endpoint>& ep, std::string& error,
+                   const std::string& name, const TopicOptions& config,
+                   bool explicit_config, uint32_t depth = 0) {
+  if (ep) {
+    error = "endpoint already open; close before reopening";
+    return false;
+  }
+  const uint32_t capacity = config.publisher_capacity;
+  const uint32_t limit = config.subscriber_queue_depth;
+  if (name.empty() || capacity == 0 || capacity > (1u << 20) / kMaxPublishers ||
+      limit == 0 || limit > (1u << 19) || (explicit_config && depth > limit)) {
+    error = "invalid topic capacity or subscriber depth";
+    return false;
+  }
+  uint32_t ring = 2;
+  while (ring < limit) ring *= 2;
+  const ChannelOptions requested(capacity * kMaxPublishers, Message<T>::bytes(),
+                                 ring, capacity, limit);
+  Channel anchor;
+  if (!anchor.open(name, requested)) {
+    error = anchor.last_error();
+    return false;
+  }
+  const ChannelOptions effective = anchor.effective_options();
+  if (effective.chunk_size != Message<T>::bytes()) {
+    error = "channel payload capacity does not match message type";
+    return false;
+  }
+  if (explicit_config && (effective.publisher_chunk_limit != capacity ||
+                          effective.subscriber_queue_limit != limit)) {
+    error = "topic capacity mismatch; use matching TopicOptions or open(name)";
+    return false;
+  }
+  std::shared_ptr<Endpoint> next = std::make_shared<Endpoint>();
+  if (!open_endpoint(*next, name, effective, depth)) {
+    error = next->last_error();
+    return false;
+  }
+  ep.swap(next);
+  error.clear();
+  return true;
+}
+#endif
 } // namespace detail
 
 template<class T> class Publisher;
@@ -172,9 +237,22 @@ template<class T> class Publisher : private detail::Message<T> {
   Publisher() {}
   Publisher(const Publisher&) = delete;
   Publisher& operator=(const Publisher&) = delete;
+#ifdef NMIPC_CAPACITY_OPTIONS
+  bool open(const std::string& channel) {
+    return detail::open_capacity<T>(ep_, error_, channel, TopicOptions(), false);
+  }
+  bool open(const std::string& channel, const TopicOptions& options) {
+    return detail::open_capacity<T>(ep_, error_, channel, options, true);
+  }
+  // Legacy overload retains B4 first-opener sizing semantics.
+  bool open(const std::string& channel, uint32_t queue_depth) {
+    return detail::open<T>(ep_, error_, channel, queue_depth);
+  }
+#else
   bool open(const std::string& channel, uint32_t queue_depth = 256) {
     return detail::open<T>(ep_, error_, channel, queue_depth);
   }
+#endif
   // Outstanding loans keep their original endpoint alive until released.
   void close() { ep_.reset(); }
   bool is_open() const { return static_cast<bool>(ep_); }
@@ -203,9 +281,22 @@ template<class T> class Subscriber : private detail::Message<T> {
   Subscriber() {}
   Subscriber(const Subscriber&) = delete;
   Subscriber& operator=(const Subscriber&) = delete;
+#ifdef NMIPC_CAPACITY_OPTIONS
+  bool open(const std::string& channel) {
+    return detail::open_capacity<T>(ep_, error_, channel, TopicOptions(), false);
+  }
+  bool open(const std::string& channel, const TopicOptions& options, uint32_t depth = 0) {
+    return detail::open_capacity<T>(ep_, error_, channel, options, true, depth);
+  }
+  // Legacy overload retains B4 first-opener sizing semantics.
+  bool open(const std::string& channel, uint32_t queue_depth) {
+    return detail::open<T>(ep_, error_, channel, queue_depth);
+  }
+#else
   bool open(const std::string& channel, uint32_t queue_depth = 256) {
     return detail::open<T>(ep_, error_, channel, queue_depth);
   }
+#endif
   // Outstanding samples keep their original endpoint alive until released.
   void close() { ep_.reset(); }
   bool is_open() const { return static_cast<bool>(ep_); }

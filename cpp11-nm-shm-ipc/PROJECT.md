@@ -13,3 +13,11 @@
 - Build: cmake -S . -B build -DNMIPC_BUILD_AB=ON -DCMAKE_BUILD_TYPE=Release
 - CI: cpp11-ipc-reserve.yml; original default regression is cpp11-ipc-ci.yml.
 - Windows test-injected allocation failure is not a real system-wide OOM test. Linux also runs a real ENOSPC test only in a private 8 MiB tmpfs mount.
+
+## B5 experiment (v9b)
+- Independent per-publisher outstanding message capacity and per-subscriber
+  FIFO depth, exact logical limit even for non-power-of-two sizes.
+- Typed default 32/32 on new topics, explicit TopicOptions must match an
+  existing topic. Optional subscriber-specific depth up to the topic bound.
+- B4 backing activation unchanged. Legacy numeric open retains B4 sizing.
+- No production merge; separate target nmipc_capacity and CI comparison.

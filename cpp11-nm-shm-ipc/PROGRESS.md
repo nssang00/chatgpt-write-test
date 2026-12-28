@@ -29,3 +29,11 @@
 - Linux 2 MiB: B3 sparse initial/first loan 0; B4 0/65536; full both 2097152. Real errno 28, survivor and retry passed in CI.
 - 64:64 scale median elapsed (B3/B4): Windows 1637/1611 ms; Linux 233/270 ms. P99 RTT us for 16B, 4KiB, 64KiB: Windows B3 78.4/78.1/83.7, B4 79.5/78.6/77.4; Linux B3 3.346/3.686/4.599, B4 3.427/4.568/3.586.
 - No production merge. Actual Windows system commit exhaustion remains untested (injected failure passed), memory not decommitted during topic lifetime, capacity API and long multi-topic test remain future work.
+
+## B5 implementation
+- Approved independent capacity and FIFO depth; preserve B4 and default A.
+- New v9b topic header/ring metadata; independent logical queue ceiling;
+  preserve journal and reserve/commit algorithm.
+- Local C++11 Linux capacity test passed: exact depths 1/3/7, 100 wraps,
+  32/32 defaults, held samples, per-publisher isolation, conflicts and invalid
+  inputs. Added exact logical FIFO crash rollback test and cross-platform CI.

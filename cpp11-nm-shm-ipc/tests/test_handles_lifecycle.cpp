@@ -17,7 +17,7 @@ bool sections(const std::string& name, bool expected) {
     char temp[MAX_PATH+1]={};
     DWORD n=::GetTempPathA(MAX_PATH,temp),session=0;
     if(n>0&&n<MAX_PATH&&::ProcessIdToSessionId(::GetCurrentProcessId(),&session)){
-      for(const char* prefix: {"shm_ipc_v6b_","shm_ipc_v7b_","shm_ipc_v8b_"}) {
+      for(const char* prefix: {"shm_ipc_v6b_","shm_ipc_v7b_","shm_ipc_v8b_","shm_ipc_v9b_"}) {
         const std::string path=std::string(temp)+prefix+std::to_string(session)+"_"+detail::hex64(detail::fnv1a64(key))+".dat";
         if(::GetFileAttributesA(path.c_str())!=INVALID_FILE_ATTRIBUTES) return false;
       }

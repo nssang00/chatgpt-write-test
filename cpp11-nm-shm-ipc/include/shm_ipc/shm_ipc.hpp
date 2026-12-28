@@ -65,7 +65,9 @@ static const uint32_t kInitInitializing = 1;
 static const uint32_t kInitReady = 2;
 
 static const uint32_t kMagic = 0x53484D49u;  // 'SHMI'
-#ifdef NMIPC_RESERVE_SEGMENTS
+#ifdef NMIPC_CAPACITY_OPTIONS
+static const uint32_t kVersion = 9u;
+#elif defined(NMIPC_RESERVE_SEGMENTS)
 static const uint32_t kVersion = 8u;
 #elif defined(NMIPC_HANDLE_SEGMENTS)
 static const uint32_t kVersion = 7u;
@@ -86,10 +88,18 @@ struct ChannelOptions {
   uint32_t ring_capacity; // per-subscriber ring capacity (must be power of 2)
   uint32_t publisher_chunk_limit; // 0: automatic; otherwise 1..num_chunks
 
+#ifdef NMIPC_CAPACITY_OPTIONS
+  uint32_t subscriber_queue_limit; // 0: use physical ring_capacity
+  ChannelOptions()
+      : num_chunks(512), chunk_size(4096), ring_capacity(256), publisher_chunk_limit(0), subscriber_queue_limit(0) {}
+  ChannelOptions(uint32_t chunks, uint32_t bytes, uint32_t ring, uint32_t limit = 0, uint32_t queue_limit = 0)
+      : num_chunks(chunks), chunk_size(bytes), ring_capacity(ring), publisher_chunk_limit(limit), subscriber_queue_limit(queue_limit) {}
+#else
   ChannelOptions()
       : num_chunks(512), chunk_size(4096), ring_capacity(256), publisher_chunk_limit(0) {}
   ChannelOptions(uint32_t chunks, uint32_t bytes, uint32_t ring, uint32_t limit = 0)
       : num_chunks(chunks), chunk_size(bytes), ring_capacity(ring), publisher_chunk_limit(limit) {}
+#endif
 };
 
 // ---------------------------------------------------------------------------
@@ -107,6 +117,9 @@ struct alignas(64) ShmHeader {
   std::atomic<uint32_t> ring_capacity;
   std::atomic<uint32_t> ring_mask;
   std::atomic<uint32_t> publisher_chunk_limit;
+#ifdef NMIPC_CAPACITY_OPTIONS
+  std::atomic<uint32_t> subscriber_queue_limit;
+#endif
 
   std::atomic<uint64_t> total_size;
   std::atomic<uint64_t> chunk_desc_offset;
@@ -165,6 +178,9 @@ struct alignas(64) RingMeta {
   std::atomic<uint64_t> dequeue_pos;
   std::atomic<uint64_t> dropped;
   std::atomic<uint64_t> received;
+#ifdef NMIPC_CAPACITY_OPTIONS
+  std::atomic<uint32_t> depth_limit;
+#endif
 };
 
 struct alignas(16) RingCell {
@@ -325,7 +341,11 @@ class Subscriber {
   Subscriber& operator=(const Subscriber&) = delete;
 
   bool open(const std::string& channel,
-            const ChannelOptions& options = ChannelOptions());
+            const ChannelOptions& options = ChannelOptions()
+#ifdef NMIPC_CAPACITY_OPTIONS
+            , uint32_t depth_limit = 0
+#endif
+            );
   void close();
   bool is_open() const;
   const std::string& last_error() const;

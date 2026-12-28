@@ -1,0 +1,38 @@
+name: cpp11-ipc-capacity
+on:
+  push:
+    branches: ['experiment/publisher-segments-capacity']
+    paths:
+      - 'cpp11-nm-shm-ipc/**'
+      - '.github/workflows/cpp11-ipc-capacity.yml'
+  workflow_dispatch:
+jobs:
+  compare:
+    name: B4/B5 capacity comparison / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S cpp11-nm-shm-ipc -B build-ab -DCMAKE_BUILD_TYPE=Release -DNMIPC_BUILD_AB=ON
+      - name: Build
+        run: cmake --build build-ab --config Release --parallel 4 --target test_capacity_options_b5 test_reserve_growth_b4 test_reserve_growth_b5 test_commit_failure_b4 test_commit_failure_b5 test_lazy_segments_b4 test_lazy_segments_b5 test_ab_isolation_b4 test_ab_isolation_b5 test_process_scale_b4 test_process_scale_b5 test_max_endpoints_b4 test_max_endpoints_b5 test_process_churn_b4 test_process_churn_b5 test_rate_mix_b4 test_rate_mix_b5 benchmark_ipc_b4 benchmark_ipc_b5 test_fault_injection_b5
+      - name: Build Windows lifecycle
+        if: runner.os == 'Windows'
+        run: cmake --build build-ab --config Release --target test_handles_lifecycle_b4 test_handles_lifecycle_b5
+      - name: B4/B5 functional comparison
+        run: ctest --test-dir build-ab -C Release -V -R "^(reserve|capacity)_(growth|failure|lifetime|isolation|scale16|scale32|scale64|grouped|churn12345|churn67890|rate|section_lifecycle|options)_b[45]$" --repeat until-fail:3
+      - name: Real Linux ENOSPC in private tmpfs
+        if: runner.os == 'Linux'
+        run: sudo unshare --mount --propagation private sh -c 'mount -t tmpfs -o size=8m tmpfs /dev/shm && exec "$1" --real-enospc' sh "$PWD/build-ab/test_commit_failure_b5"
+      - name: B5 deterministic crash recovery
+        run: ctest --test-dir build-ab -C Release -V -L capacity_fault
+      - name: B4/B5 benchmark
+        run: ctest --test-dir build-ab -C Release -V -R "^(reserve_benchmark_b4|capacity_benchmark_b5)$"
+      - name: Clean experiment objects
+        if: always() && runner.os == 'Linux'
+        run: rm -f /dev/shm/shm_ipc_v9b_* /dev/shm/shm_ipc_v8b_* 2>/dev/null || true

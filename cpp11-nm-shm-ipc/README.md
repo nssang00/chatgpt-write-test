@@ -544,3 +544,25 @@ The current default typed per-publisher maximum is still eight chunks.
   commit capacity is distinct from resident physical RAM.
 * CI compares B3 and B4 and tests three commit boundaries, repeated interrupted
   commits, injected failure, exact quota, FIFO, and handle cleanup.
+
+### B5 experiment: independent capacities
+Build with `-DNMIPC_BUILD_AB=ON` and link `nmipc_capacity` (v9b).
+```cpp
+using namespace shm_ipc::typed;
+TopicOptions limits(64, 16); // max outstanding per publisher, max FIFO per subscriber
+Publisher<MyMessage> pub;
+Subscriber<MyMessage> sub, low_latency;
+pub.open("sensor", limits);
+sub.open("sensor");                  // adopts the topic options
+low_latency.open("sensor", limits, 4); // exact local FIFO limit
+```
+Check every open result. Either role may create the topic. Explicit limits
+must match an existing topic, while no-argument options adopt it or create
+with 32/32 defaults. The old numeric overload retains first-opener B4 sizing.
+Publisher capacity includes loans, queued messages and taken samples still
+held by any subscriber. Each publisher's data backing grows on demand to
+its fixed maximum; the FIFO metadata is allocated up front (rounded to a
+power of two internally). A full subscriber drops the incoming reference
+without blocking other subscribers; exhausted publisher capacity returns
+an unsuccessful publish/loan. This is bounded growth, not unlimited FIFO.
+B5 and B4 endpoints cannot communicate across their separate namespaces.

@@ -83,6 +83,9 @@ bool valid_options(const ChannelOptions& o) {
   if (o.chunk_size < 8 || o.chunk_size > (1u << 20)) return false;
   if (o.ring_capacity < 2 || o.ring_capacity > (1u << 20)) return false;
   if ((o.ring_capacity & (o.ring_capacity - 1)) != 0) return false;
+#ifdef NMIPC_CAPACITY_OPTIONS
+  if (o.subscriber_queue_limit > o.ring_capacity) return false;
+#endif
   return true;
 }
 
@@ -322,6 +325,9 @@ void reset_ring(ChannelImpl* im, uint32_t sub_slot) {
   rm->dequeue_pos.store(0, std::memory_order_release);
   rm->dropped.store(0, std::memory_order_relaxed);
   rm->received.store(0, std::memory_order_relaxed);
+#ifdef NMIPC_CAPACITY_OPTIONS
+  rm->depth_limit.store(im->options.subscriber_queue_limit, std::memory_order_relaxed);
+#endif
 }
 
 bool init_fresh_segment(ChannelImpl* im, const Layout& l,
@@ -346,6 +352,9 @@ bool init_fresh_segment(ChannelImpl* im, const Layout& l,
   h->ring_capacity.store(o.ring_capacity, std::memory_order_relaxed);
   h->ring_mask.store(o.ring_capacity - 1, std::memory_order_relaxed);
   h->publisher_chunk_limit.store(o.publisher_chunk_limit, std::memory_order_relaxed);
+#ifdef NMIPC_CAPACITY_OPTIONS
+  h->subscriber_queue_limit.store(o.subscriber_queue_limit, std::memory_order_relaxed);
+#endif
   h->total_size.store(l.total_size, std::memory_order_relaxed);
   h->chunk_desc_offset.store(l.chunk_desc_offset, std::memory_order_relaxed);
   h->chunk_data_offset.store(l.chunk_data_offset, std::memory_order_relaxed);
@@ -450,6 +459,10 @@ bool open_channel(ChannelImpl* im, const std::string& name,
         eff.chunk_size = h->chunk_size.load(std::memory_order_acquire);
         eff.ring_capacity = h->ring_capacity.load(std::memory_order_acquire);
         eff.publisher_chunk_limit = h->publisher_chunk_limit.load(std::memory_order_acquire);
+#ifdef NMIPC_CAPACITY_OPTIONS
+        eff.subscriber_queue_limit = h->subscriber_queue_limit.load(std::memory_order_acquire);
+        if (eff.subscriber_queue_limit == 0) eff.subscriber_queue_limit = eff.ring_capacity + 1; // invalid READY header
+#endif
         Layout l;
         l.chunk_desc_offset = h->chunk_desc_offset.load(std::memory_order_acquire);
         l.chunk_data_offset = h->chunk_data_offset.load(std::memory_order_acquire);
@@ -513,6 +526,10 @@ bool open_channel(ChannelImpl* im, const std::string& name,
       return false;
     }
     im->options = requested;
+#ifdef NMIPC_CAPACITY_OPTIONS
+    if (im->options.subscriber_queue_limit == 0)
+      im->options.subscriber_queue_limit = requested.ring_capacity;
+#endif
     if (im->options.publisher_chunk_limit == 0) {
 #ifdef NMIPC_SEGMENTED
       im->options.publisher_chunk_limit = requested.num_chunks / kMaxPublishers;
@@ -656,6 +673,11 @@ bool ring_enqueue(ChannelImpl* im, uint32_t sub_slot, uint32_t chunk_idx,
   RingCell* cells = im->ring_cells(sub_slot);
   const uint64_t mask = static_cast<uint64_t>(im->options.ring_capacity - 1);
   uint64_t pos = rm->enqueue_pos.load(std::memory_order_relaxed);
+#ifdef NMIPC_CAPACITY_OPTIONS
+  // MetadataGuard serializes enqueue/dequeue and repairs abandoned tails.
+  if (pos - rm->dequeue_pos.load(std::memory_order_relaxed) >=
+      rm->depth_limit.load(std::memory_order_relaxed)) return false;
+#endif
   for (;;) {
     RingCell& c = cells[pos & mask];
     const uint64_t seq = c.seq.load(std::memory_order_acquire);
@@ -1497,13 +1519,25 @@ Subscriber::~Subscriber() {
 }
 
 bool Subscriber::open(const std::string& channel_name,
-                      const ChannelOptions& options) {
+                      const ChannelOptions& options
+#ifdef NMIPC_CAPACITY_OPTIONS
+                      , uint32_t depth_limit
+#endif
+                      ) {
   close();
   if (!open_channel(&impl_->channel, channel_name, options)) {
     impl_->last_error = impl_->channel.last_error;
     return false;
   }
   ChannelImpl* im = &impl_->channel;
+#ifdef NMIPC_CAPACITY_OPTIONS
+  if (depth_limit > im->options.subscriber_queue_limit) {
+    impl_->last_error = "subscriber depth exceeds topic queue limit";
+    close_channel(im);
+    return false;
+  }
+  if (depth_limit == 0) depth_limit = im->options.subscriber_queue_limit;
+#endif
   MetadataGuard transaction(im);
   if (!transaction) {
     impl_->last_error = im->last_error;
@@ -1536,6 +1570,9 @@ bool Subscriber::open(const std::string& channel_name,
       NMIPC_FAULT("sub_slot_claimed");
       // Reset the ring while CLAIMED (not advertised yet).
       reset_ring(im, s);
+#ifdef NMIPC_CAPACITY_OPTIONS
+      im->ring_meta(s)->depth_limit.store(depth_limit, std::memory_order_relaxed);
+#endif
 
       h->sub_slots[s].store(detail::pack_slot(new_epoch, kSlotActive), kSC);
       h->active_sub_mask.fetch_or(1ULL << s, kSC);
