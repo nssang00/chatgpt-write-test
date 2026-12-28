@@ -517,3 +517,30 @@ The public typed API and segmented per-publisher capacity remain unchanged.
 * CI compares A/B1/B2/B3 on the same runners with identical benchmark and
   scale options; capacity, lazy lifetime, slow and paused subscribers, crash
   recovery, exact slot reuse, and Windows section cleanup are checked.
+
+### B4 experiment: bounded reserve/commit data pool
+
+Link `nmipc_reserve` with `-DNMIPC_BUILD_AB=ON`. B3 remains unchanged as
+`nmipc_handles`. B4 has its own v8b namespace and version 8.
+The maximum logical capacity is unchanged (explicit ChannelOptions or the
+existing typed defaults); this is lazy **backing**, not unbounded queue growth.
+The current default typed per-publisher maximum is still eight chunks.
+* Windows: 64 named pagefile section handles are pinned (same lifetime model as
+  B3), but data sections use SEC_RESERVE. A writer maps the reserved size;
+  VirtualAlloc MEM_COMMIT acquires backing before a loan. No extra handles.
+* Linux: lazy POSIX SHM as B3; posix_fallocate acquires backing before the loan
+  to detect allocation errors rather than exposing unbacked writable memory.
+* Activation is a monotonic per-slot prefix, normally 64 KiB of chunks (at
+  least one), clipped to the configured publisher quota. Free activated
+  chunks are reused first. Commit is outside the topic lock. A crash before
+  publishing the prefix leaves it safe to retry; slot reuse preserves it.
+* Committed backing is intentionally retained until topic cleanup; it is not
+  individually decommitted. The control descriptor table is still fixed
+  at the maximum. Linux already uses sparse backing in B3; B4 may allocate
+  more early to avoid allocation failures at payload write time.
+* Stats::activated_chunks is logical high-water count, not RSS or actual
+  committed bytes. Growth tests inspect Windows VirtualQuery MEM_COMMIT and
+  Linux st_blocks separately. Windows virtual address space is reserved;
+  commit capacity is distinct from resident physical RAM.
+* CI compares B3 and B4 and tests three commit boundaries, repeated interrupted
+  commits, injected failure, exact quota, FIFO, and handle cleanup.

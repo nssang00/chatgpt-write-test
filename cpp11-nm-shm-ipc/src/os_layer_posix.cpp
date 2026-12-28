@@ -178,6 +178,21 @@ bool SharedMemory::open_data(const std::string& name, uint64_t size, std::string
   fd_ = fd; base_ = p; size_ = size;
   return true;
 }
+#ifdef NMIPC_RESERVE_SEGMENTS
+bool SharedMemory::commit_range(uint64_t offset, uint64_t bytes, std::string* error) {
+  if (!base_ || fd_ < 0 || bytes == 0 || offset > size_ || bytes > size_ - offset) {
+    if (error) *error = "invalid commit range";
+    return false;
+  }
+  // ftruncate alone is sparse. Reserve backing before exposing a writable
+  // loan so ENOSPC is returned as an error rather than a later SIGBUS.
+  int rc;
+  do { rc = ::posix_fallocate(fd_, static_cast<off_t>(offset),
+                            static_cast<off_t>(bytes)); } while (rc == EINTR);
+  if (rc) { if (error) *error = "data allocation failed: " + errno_string(rc); return false; }
+  return true;
+}
+#endif
 bool SharedMemory::unlink_data(const std::string& name) {
   return ::shm_unlink(name.c_str()) == 0 || errno == ENOENT;
 }

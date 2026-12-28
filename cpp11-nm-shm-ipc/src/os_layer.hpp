@@ -44,6 +44,13 @@ class SharedMemory {
   bool open_data(const std::string& name, uint64_t size, std::string* error, bool read_only);
   static bool unlink_data(const std::string& name);
 #endif
+#ifdef NMIPC_RESERVE_SEGMENTS
+  // Allocate physical backing for a bounded subrange before loaning it.
+  bool commit_range(uint64_t offset, uint64_t bytes, std::string* error);
+#ifdef _WIN32
+  bool open_reserved_writer(const std::string& name, uint64_t size, std::string* error);
+#endif
+#endif
   void close();
   void* base() const { return base_; }
   uint64_t size() const { return size_; }

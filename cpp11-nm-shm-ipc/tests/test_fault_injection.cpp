@@ -181,6 +181,25 @@ int run_case(const std::string& exe, const std::string& point) {
     return g_failures ? 1 : 0;
   }
 #endif
+#ifdef NMIPC_RESERVE_SEGMENTS
+  if (point == "repeated_commit_crash") {
+    for (int i = 0; i < 66; ++i) {
+      Child child(exe, name, "pub_after_commit");
+      REQUIRE(child.kill_at_point());
+      REQUIRE(admin.reclaim_dead_peers().dead_publishers == 1);
+      REQUIRE(survivor.publish(message(100+i)).delivered == 2);
+      REQUIRE(receive_exact(first,100+i,"first"));
+      REQUIRE(receive_exact(second,100+i,"second"));
+    }
+    ipc::Publisher<Msg> replacement;
+    REQUIRE(replacement.open(name, depth));
+    REQUIRE(replacement.publish(message(200)).delivered == 2);
+    REQUIRE(receive_exact(first,200,"first"));
+    REQUIRE(receive_exact(second,200,"second"));
+    verify_pool(admin);
+    return g_failures ? 1 : 0;
+  }
+#endif
   if (point == "repeated_restart") {
     // More than 64 crashes forces publisher slot/epoch recycling.
     for (int i = 0; i < 66; ++i) {
@@ -318,7 +337,8 @@ int run_case(const std::string& exe, const std::string& point) {
     // These faults pause outside MetadataGuard, proving a slow first map
     // or data creation does not block an unrelated live sender.
     if (point == "pub_data_object_created" || point == "pub_data_mapped" ||
-        point == "sub_data_mapping") {
+        point == "sub_data_mapping" || point == "pub_before_commit" ||
+        point == "pub_after_commit" || point == "pub_commit_advertised") {
       REQUIRE(wait_for_marker(child.marker, 10000));
       REQUIRE(survivor.publish(message(77)).delivered == (subscriber ? 3u : 2u));
       REQUIRE(receive_exact(first, 77, "first while mapping paused"));

@@ -183,6 +183,9 @@ template<class T> class Publisher : private detail::Message<T> {
   Loan<T> loan() {
     if (!ep_) return Loan<T>();
     const uint32_t i = ep_->template borrow<T>();
+#ifdef NMIPC_RESERVE_SEGMENTS
+    error_ = ep_->last_error();
+#endif
     return i == kInvalidChunk ? Loan<T>() : Loan<T>(ep_, i);
   }
   PublishResult publish(const T& message) {

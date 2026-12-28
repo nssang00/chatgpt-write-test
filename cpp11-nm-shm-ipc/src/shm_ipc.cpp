@@ -204,8 +204,12 @@ struct ChannelImpl {
     return true;
   }
   bool map_writer(uint32_t slot, bool) {
+#ifdef NMIPC_RESERVE_SEGMENTS
+    if (!writable.open_reserved_writer(data_name(slot), data_size(), &last_error)) return false;
+#else
     if (!writable.open_existing(data_name(slot), &last_error) || writable.size() < data_size())
       return false;
+#endif
     writable_slot = slot;
     return true;
   }
@@ -349,6 +353,10 @@ bool init_fresh_segment(ChannelImpl* im, const Layout& l,
   h->ring_cells_offset.store(l.ring_cells_offset, std::memory_order_relaxed);
 #ifdef NMIPC_LAZY_SEGMENTS
   h->data_ready_mask.store(0, std::memory_order_relaxed);
+#endif
+#ifdef NMIPC_RESERVE_SEGMENTS
+  for (uint32_t i = 0; i < kMaxPublishers; ++i)
+    h->activated_chunks[i].store(0, std::memory_order_relaxed);
 #endif
   h->active_pub_mask.store(0, std::memory_order_relaxed);
   h->active_sub_mask.store(0, std::memory_order_relaxed);
@@ -939,6 +947,12 @@ Channel::Stats stats_impl(const ChannelImpl* im) {
   s.active_subscribers =
       popcount64(h->active_sub_mask.load(std::memory_order_acquire));
   s.total_published = h->publish_seq.load(std::memory_order_relaxed);
+#ifdef NMIPC_RESERVE_SEGMENTS
+  for (uint32_t i = 0; i < kMaxPublishers; ++i)
+    s.activated_chunks += h->activated_chunks[i].load(std::memory_order_acquire);
+#else
+  s.activated_chunks = im->options.num_chunks;
+#endif
 #if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
   s.data_segments = kMaxPublishers;
 #elif defined(NMIPC_LAZY_SEGMENTS)
@@ -1230,6 +1244,60 @@ uint32_t Publisher::borrow_sized(uint32_t payload_size) {
   if (!impl_ || !impl_->open) return kInvalidChunk;
   ChannelImpl* im = &impl_->channel;
   if (payload_size > im->options.chunk_size) return kInvalidChunk;
+#ifdef NMIPC_RESERVE_SEGMENTS
+  // A thread-affine publisher exclusively owns its slot. Commit outside the
+  // topic lock, then publish the monotonically increasing eligible prefix.
+  // A dead writer never exposes an unbacked chunk; commit is idempotent.
+  impl_->last_error.clear();
+  ShmHeader* h = im->hdr;
+  const uint32_t cap = im->options.publisher_chunk_limit;
+  const uint32_t base = impl_->slot * im->slot_capacity();
+  const uint64_t stride = chunk_stride(im->options.chunk_size);
+  const uint32_t batch = static_cast<uint32_t>(stride >= 65536 ? 1 : 65536 / stride);
+  bool swept = false;
+  for (;;) {
+    MetadataGuard transaction(im);
+    if (!transaction) { impl_->last_error = im->last_error; return kInvalidChunk; }
+    const uint32_t hint = h->chunk_hint.fetch_add(1, std::memory_order_relaxed);
+    if (!swept && (hint & 255u) == 255u) { reclaim_locked(im); swept = true; }
+    const uint32_t active = h->activated_chunks[impl_->slot].load(kSC);
+    if (active > cap) { impl_->last_error = "invalid activated chunk count"; return kInvalidChunk; }
+    // Prefer already backed, free chunks over new OS allocation.
+    for (uint32_t k = 0; k < active; ++k) {
+      const uint32_t i = base + ((hint % active) + k) % active;
+      ChunkDesc* d = im->chunk_desc(i);
+      uint64_t cur = d->state_owner.load(std::memory_order_relaxed);
+      if (detail::chunk_state(cur) != kChunkFree || d->reader_mask.load(kSC) != 0) continue;
+      if (d->state_owner.compare_exchange_strong(cur, detail::pack_chunk(kChunkLoaned, impl_->token), kSC)) {
+        NMIPC_FAULT("pub_quota_claimed");
+        h->pub_used[impl_->slot].fetch_add(1, std::memory_order_relaxed);
+        d->payload_size.store(payload_size, std::memory_order_relaxed);
+        d->sequence.store(h->publish_seq.fetch_add(1, std::memory_order_relaxed),
+                          std::memory_order_relaxed);
+        return i;
+      }
+    }
+    if (!swept) { reclaim_locked(im); swept = true; continue; }
+    if (active == cap) return kInvalidChunk;
+    const uint32_t increment = batch < cap - active ? batch : cap - active;
+    transaction.finish();
+    NMIPC_FAULT("pub_before_commit");
+#ifdef NMIPC_TEST_FAULTS
+    if (std::getenv("NMIPC_FAIL_DATA_COMMIT")) {
+      impl_->last_error = "injected data allocation failure";
+      return kInvalidChunk;
+    }
+#endif
+    if (!im->writable.commit_range(uint64_t(active) * stride,
+                                  uint64_t(increment) * stride, &impl_->last_error))
+      return kInvalidChunk;
+    NMIPC_FAULT("pub_after_commit");
+    // Slot owner is still alive and exclusive; a new epoch can retry
+    // the same range if death occurred before this atomic store.
+    h->activated_chunks[impl_->slot].store(active + increment, kSC);
+    NMIPC_FAULT("pub_commit_advertised");
+  }
+#else
   MetadataGuard transaction(im);
   if (!transaction) return kInvalidChunk;
   ShmHeader* h = im->hdr;
@@ -1270,6 +1338,7 @@ uint32_t Publisher::borrow_sized(uint32_t payload_size) {
     if (attempt == 0) reclaim_locked(im);
   }
   return kInvalidChunk;
+#endif
 }
 
 void* Publisher::payload_raw(uint32_t chunk_idx) {

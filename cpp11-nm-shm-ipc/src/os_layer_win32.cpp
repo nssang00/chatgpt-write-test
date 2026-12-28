@@ -132,7 +132,11 @@ bool SharedMemory::pin_section(const std::string& name, uint64_t size,
   close();
   HANDLE creator = nullptr;
   if (create) {
-    creator = ::CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
+    DWORD protection = PAGE_READWRITE;
+#ifdef NMIPC_RESERVE_SEGMENTS
+    protection |= SEC_RESERVE;
+#endif
+    creator = ::CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, protection,
         static_cast<DWORD>(size >> 32), static_cast<DWORD>(size), name.c_str());
     if (!creator) { if (error) *error = win_error(::GetLastError()); return false; }
     if (::GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -150,6 +154,35 @@ bool SharedMemory::pin_section(const std::string& name, uint64_t size,
   size_ = size;
   return true;
 }
+#ifdef NMIPC_RESERVE_SEGMENTS
+bool SharedMemory::open_reserved_writer(const std::string& name, uint64_t size, std::string* error) {
+  close();
+  HANDLE h = ::OpenFileMappingA(FILE_MAP_WRITE, FALSE, name.c_str());
+  if (!h) { if (error) *error = win_error(::GetLastError()); return false; }
+  void* view = ::MapViewOfFile(h, FILE_MAP_WRITE, 0, 0, static_cast<SIZE_T>(size));
+  if (!view) {
+    if (error) *error = win_error(::GetLastError());
+    ::CloseHandle(h); return false;
+  }
+  // VirtualQuery only describes the first region, not the full reserved view.
+  mapping_ = h; base_ = view; size_ = size;
+  return true;
+}
+bool SharedMemory::commit_range(uint64_t offset, uint64_t bytes, std::string* error) {
+  if (!base_ || bytes == 0 || offset > size_ || bytes > size_ - offset) {
+    if (error) *error = "invalid commit range";
+    return false;
+  }
+  // VirtualAlloc rounds to page boundaries and accepts already committed
+  // pages, so a crash before publishing the high-water mark is retryable.
+  if (!::VirtualAlloc(static_cast<uint8_t*>(base_) + offset,
+                      static_cast<SIZE_T>(bytes), MEM_COMMIT, PAGE_READWRITE)) {
+    if (error) *error = "data commit failed: " + win_error(::GetLastError());
+    return false;
+  }
+  return true;
+}
+#endif
 bool SharedMemory::map_pinned_read_only(std::string* error) {
   if (base_) return true;
   if (!mapping_) { if (error) *error = "missing pinned data section"; return false; }

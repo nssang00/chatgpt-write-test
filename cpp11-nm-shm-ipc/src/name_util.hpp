@@ -7,7 +7,9 @@
 namespace shm_ipc {
 namespace detail {
 
-#ifdef NMIPC_HANDLE_SEGMENTS
+#ifdef NMIPC_RESERVE_SEGMENTS
+#define NMIPC_OBJECT_PREFIX "shm_ipc_v8b_"
+#elif defined(NMIPC_HANDLE_SEGMENTS)
 #define NMIPC_OBJECT_PREFIX "shm_ipc_v7b_"
 #elif defined(NMIPC_LAZY_SEGMENTS)
 #define NMIPC_OBJECT_PREFIX "shm_ipc_v6b_"

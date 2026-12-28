@@ -65,7 +65,9 @@ static const uint32_t kInitInitializing = 1;
 static const uint32_t kInitReady = 2;
 
 static const uint32_t kMagic = 0x53484D49u;  // 'SHMI'
-#ifdef NMIPC_HANDLE_SEGMENTS
+#ifdef NMIPC_RESERVE_SEGMENTS
+static const uint32_t kVersion = 8u;
+#elif defined(NMIPC_HANDLE_SEGMENTS)
 static const uint32_t kVersion = 7u;
 #elif defined(NMIPC_LAZY_SEGMENTS)
 static const uint32_t kVersion = 6u;
@@ -116,6 +118,11 @@ struct alignas(64) ShmHeader {
   // Set only after the persistent slot backing has been fully created.
   // Never clear while the control segment exists; receiver caches stay valid.
   std::atomic<uint64_t> data_ready_mask;
+#endif
+#ifdef NMIPC_RESERVE_SEGMENTS
+  // Monotonic high-water mark; only advertise chunks after backing succeeds.
+  // Never reset on slot reuse: old samples can still have live readers.
+  std::atomic<uint32_t> activated_chunks[kMaxPublishers];
 #endif
   std::atomic<uint64_t> active_pub_mask;
   std::atomic<uint64_t> active_sub_mask;
@@ -207,10 +214,12 @@ class Channel {
     uint32_t local_data_mappings;
     // Windows section handles, including unmapped pins; zero on POSIX.
     uint32_t local_data_handles;
+    // Logical chunks made eligible for borrowing, not OS RSS/commit bytes.
+    uint32_t activated_chunks;
     Stats()
         : free_chunks(0), loaned_chunks(0), published_chunks(0),
           active_publishers(0), active_subscribers(0), total_published(0),
-          data_segments(0), local_data_mappings(0), local_data_handles(0) {}
+          data_segments(0), local_data_mappings(0), local_data_handles(0), activated_chunks(0) {}
   };
 
   struct ReclaimReport {
