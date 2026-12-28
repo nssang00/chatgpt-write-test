@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <algorithm>
 #include <thread>
+#include <vector>
 
 namespace ipc = shm_ipc::typed;
 template<unsigned N> struct Message { uint64_t sequence; unsigned char payload[N - 8]; };
@@ -83,10 +84,15 @@ template<unsigned N> bool roundtrip(const std::string& exe) {
   ChildProcess p = spawn_child(exe, {std::to_string(N), name, marker});
   bool ok = p.valid && wait_for_marker(marker, 10000);
   double rates[3] = {};
+  std::vector<double> latencies;
+  latencies.reserve(30000);
   for (unsigned r = 0; ok && r < 3; ++r) {
     const auto start = std::chrono::steady_clock::now();
     for (unsigned i = r * 10000; i < (r + 1) * 10000; ++i) {
+      const auto before = std::chrono::steady_clock::now();
       if (!send(requests, i) || !receive(replies, i)) { ok = false; break; }
+      latencies.push_back(std::chrono::duration<double, std::micro>(
+          std::chrono::steady_clock::now() - before).count());
     }
     rates[r] = 10000 / std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   }
@@ -103,6 +109,9 @@ template<unsigned N> bool roundtrip(const std::string& exe) {
     std::sort(rates, rates + 3);
     std::printf("payload=%u bytes, median=%.0f roundtrips/s, %.3f us/roundtrip (two processes, 3 runs)\n",
                 N, rates[1], 1000000.0 / rates[1]);
+    std::sort(latencies.begin(), latencies.end());
+    std::printf("payload=%u bytes, RTT P50=%.3f P99=%.3f P99.9=%.3f us (30000 samples)\n",
+                N, latencies[14999], latencies[29699], latencies[29969]);
   }
   return ok;
 }

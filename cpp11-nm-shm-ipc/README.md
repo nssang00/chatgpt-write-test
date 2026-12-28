@@ -430,3 +430,62 @@ other subscribers see intact data). B fault diagnostics adapt the pool
 size to 8 chunks/slot and omit the A-specific global-pool saturation case.
 The 64:64 scale and churn tests hold the same total memory and FIFO
 configuration. Timings are informational, not latency guarantees.
+
+### B2: on-demand backing and mapping (v6b)
+
+The separate experiment branch `experiment/publisher-segments-lazy` adds
+`nmipc_lazy`; A and B1 targets and their namespaces remain available.
+B2 retains the same 64 fixed *logical* slot budgets, but creates a physical
+data backing only on first successful registration of a publisher slot.
+Subscribers initially map only the control segment, then map a read-only
+payload segment on first dequeue from that slot. A publisher maps only its
+own writable data segment. Views are cached per endpoint until close.
+The initialized backing and its name stay stable across slot generations
+until channel destroy or a fresh control lifetime; a retained sample is
+never overwritten by a new publisher. Thus a long-lived channel that cycles
+through all slots may eventually have 64 initialized backings.
+
+* Linux: POSIX SHM data objects, same-user mode 0600.
+* Windows: the control is still pagefile SHM; data uses **local temporary
+  file-backed shared mappings**. This is intentional: with pagefile-only
+  named sections, a publisher could die before the subscriber's first map,
+  destroying the data despite an outstanding reference. The backing file
+  lives until explicit cleanup, so the receiver may map it after the crash.
+  Requires the same user/session and same local fixed-drive TEMP directory.
+  Not a persistence/durability guarantee. Files can remain after an
+  all-process crash; destroy the channel after peers stop or reopen the
+  same topic to remove old lifetime files. Windows may write payload bytes
+  to disk, so do not use this experiment for data requiring strict
+  memory-only storage. No secure erasure is provided.
+
+Publisher claim/activation are separate short metadata transactions; OS
+data creation/open happens between them, while the slot liveness lock
+protects a CLAIMED but not advertised publisher. A readiness bit is
+committed after the mapping succeeds. Interrupted first creation can be
+recreated safely; an already-ready backing is never silently recreated.
+Subscriber dequeue commits the reference before releasing the topic lock
+and mapping data. On mapping failure the sample is counted as dropped and
+its reference released, with last_error available. Publisher close and
+dead-publisher reclaim scan just that slot's partition, not all chunks.
+The common metadata lock, journal and per-subscriber FIFO still serialize
+fanout and reference updates; no guarantee against a live hung owner
+inside these critical sections. No new application configuration parameters.
+
+Diagnostics `Stats::data_segments` and `Stats::local_data_mappings` expose
+logical ready backing count and endpoint-local data views respectively
+(excluding the control view in B1/B2); not OS RSS/commit measurements.
+`lazy_lifetime_*` verifies zero initial views, exact received data after
+publisher death before first map, slot reuse and cleanup/recreate.
+`lazy_fault` includes paused creation/first map with unrelated communication
+continuing before kill, plus repeated partial-object creation crashes
+across slot reuse. The benchmark additionally reports per-roundtrip
+P50/P99/P99.9, including per-sample timing overhead.
+
+```sh
+cmake -S . -B build-ab -DNMIPC_BUILD_AB=ON
+cmake --build build-ab --config Release --parallel
+ctest --test-dir build-ab -C Release -V -L lazy_lifetime
+ctest --test-dir build-ab -C Release -V -L lazy_functional
+ctest --test-dir build-ab -C Release -V -L lazy_fault
+ctest --test-dir build-ab -C Release -V -R "^(ab_benchmark_b|lazy_benchmark_b2)$"
+```

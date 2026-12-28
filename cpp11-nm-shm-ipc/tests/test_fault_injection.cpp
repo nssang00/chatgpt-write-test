@@ -146,6 +146,29 @@ int run_case(const std::string& exe, const std::string& point) {
   REQUIRE(second.open(name, depth));
   REQUIRE(survivor.open(name, depth));
 
+#ifdef NMIPC_LAZY_SEGMENTS
+  if (point == "repeated_data_create_crash") {
+    // Overrun the 64-slot cycle so incomplete objects must be unlinked and
+    // recreated by a new owner, not merely abandoned in untouched slots.
+    for (int i = 0; i < 66; ++i) {
+      Child child(exe, name, "pub_data_object_created");
+      REQUIRE(child.kill_at_point());
+      REQUIRE(admin.reclaim_dead_peers().dead_publishers == 1);
+      REQUIRE(admin.stats().data_segments == 1);
+      REQUIRE(survivor.publish(message(100+i)).delivered == 2);
+      REQUIRE(receive_exact(first,100+i,"first"));
+      REQUIRE(receive_exact(second,100+i,"second"));
+    }
+    ipc::Publisher<Msg> replacement;
+    REQUIRE(replacement.open(name, depth));
+    REQUIRE(admin.stats().data_segments == 2);
+    REQUIRE(replacement.publish(message(200)).delivered == 2);
+    REQUIRE(receive_exact(first,200,"first"));
+    REQUIRE(receive_exact(second,200,"second"));
+    verify_pool(admin);
+    return g_failures ? 1 : 0;
+  }
+#endif
   if (point == "repeated_restart") {
     // More than 64 crashes forces publisher slot/epoch recycling.
     for (int i = 0; i < 66; ++i) {
@@ -279,6 +302,17 @@ int run_case(const std::string& exe, const std::string& point) {
       REQUIRE(receive_exact(second, 1, "second"));
       write_marker(child.go);
     }
+#ifdef NMIPC_LAZY_SEGMENTS
+    // These faults pause outside MetadataGuard, proving a slow first map
+    // or data creation does not block an unrelated live sender.
+    if (point == "pub_data_object_created" || point == "pub_data_mapped" ||
+        point == "sub_data_mapping") {
+      REQUIRE(wait_for_marker(child.marker, 10000));
+      REQUIRE(survivor.publish(message(77)).delivered == (subscriber ? 3u : 2u));
+      REQUIRE(receive_exact(first, 77, "first while mapping paused"));
+      REQUIRE(receive_exact(second, 77, "second while mapping paused"));
+    }
+#endif
     REQUIRE(child.kill_at_point());
     auto report = admin.reclaim_dead_peers();
     std::printf("reclaim: pub=%u sub=%u loan=%u freed=%u bits=%u\n",

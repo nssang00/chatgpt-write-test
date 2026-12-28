@@ -210,7 +210,16 @@ template<class T> class Subscriber : private detail::Message<T> {
 
   Sample<T> take() {
     uint32_t i;
-    if (!ep_ || !ep_->dequeue(&i)) return Sample<T>();
+    if (!ep_) return Sample<T>();
+    if (!ep_->dequeue(&i)) {
+#ifdef NMIPC_LAZY_SEGMENTS
+      error_ = ep_->last_error();
+#endif
+      return Sample<T>();
+    }
+#ifdef NMIPC_LAZY_SEGMENTS
+    error_.clear();
+#endif
     if (ep_->payload_size(i) != sizeof(T)) {
       ep_->release(i);
       error_ = "received payload size does not match message type";

@@ -233,3 +233,41 @@ foreach(point init_before_ready init_object_created pub_slot_claimed sub_slot_cl
   set_tests_properties(ab_fault_${point} PROPERTIES TIMEOUT 360 LABELS ab_fault)
 endforeach()
 endif()
+
+if(NMIPC_BUILD_AB)
+add_segmented_library(nmipc_lazy)
+target_compile_definitions(nmipc_lazy PUBLIC NMIPC_LAZY_SEGMENTS)
+add_segmented_library(nmipc_lazy_fault)
+target_compile_definitions(nmipc_lazy_fault PUBLIC NMIPC_LAZY_SEGMENTS PRIVATE NMIPC_TEST_FAULTS)
+add_ab_exe(test_lazy_segments_b test_lazy_segments nmipc_segmented)
+add_ab_exe(test_lazy_segments_b2 test_lazy_segments nmipc_lazy)
+add_ab_exe(test_ab_isolation_b2 test_ab_isolation nmipc_lazy)
+add_ab_exe(test_process_scale_b2 test_process_scale nmipc_lazy)
+add_ab_exe(test_process_churn_b2 test_process_churn nmipc_lazy)
+add_ab_exe(test_max_endpoints_b2 test_max_endpoints nmipc_lazy)
+add_ab_exe(benchmark_ipc_b2 benchmark_ipc nmipc_lazy)
+add_ab_exe(test_fault_injection_b2 test_fault_injection nmipc_lazy_fault)
+add_test(NAME lazy_lifetime_b COMMAND test_lazy_segments_b)
+add_test(NAME lazy_lifetime_b2 COMMAND test_lazy_segments_b2)
+set_tests_properties(lazy_lifetime_b lazy_lifetime_b2 PROPERTIES TIMEOUT 120 LABELS lazy_lifetime)
+add_test(NAME lazy_isolation_b2 COMMAND test_ab_isolation_b2)
+add_test(NAME lazy_scale16_b2 COMMAND test_process_scale_b2 16 4)
+add_test(NAME lazy_scale32_b2 COMMAND test_process_scale_b2 32 8)
+add_test(NAME lazy_scale64_b2 COMMAND test_process_scale_b2 64 64)
+add_test(NAME lazy_grouped_b2 COMMAND test_max_endpoints_b2)
+add_test(NAME lazy_churn12345_b2 COMMAND test_process_churn_b2 12345)
+add_test(NAME lazy_churn67890_b2 COMMAND test_process_churn_b2 67890)
+set_tests_properties(lazy_isolation_b2 lazy_scale16_b2 lazy_scale32_b2 lazy_scale64_b2
+  lazy_grouped_b2 lazy_churn12345_b2 lazy_churn67890_b2 PROPERTIES TIMEOUT 360 LABELS lazy_functional)
+add_test(NAME lazy_benchmark_b2 COMMAND benchmark_ipc_b2)
+set_tests_properties(lazy_benchmark_b2 PROPERTIES TIMEOUT 180 LABELS lazy_benchmark)
+foreach(point init_before_ready init_object_created pub_slot_claimed sub_slot_claimed
+    pub_mask_set pub_quota_claimed pub_marked_published pub_ring_reserved
+    pub_first_enqueued pub_fanout_complete sub_dequeue_reserved sub_last_reader_cleared
+    sub_quota_freed sub_close_unadvertised repeated_restart repeated_sub_restart
+    repeated_publish_crash_exhaustion recovery_crash reclaim_crash automatic_repair
+    pub_data_object_created pub_data_mapped sub_data_mapping repeated_data_create_crash)
+  add_test(NAME lazy_fault_${point} COMMAND test_fault_injection_b2 ${point})
+  set_tests_properties(lazy_fault_${point} PROPERTIES TIMEOUT 360 LABELS lazy_fault)
+endforeach()
+endif()

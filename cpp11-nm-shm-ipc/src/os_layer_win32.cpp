@@ -124,6 +124,80 @@ bool SharedMemory::unlink(const std::string& shm_name) {
   return true;
 }
 
+#ifdef NMIPC_LAZY_SEGMENTS
+namespace {
+std::string data_path(const std::string& key) {
+  char temp[MAX_PATH + 1] = {};
+  const DWORD n = ::GetTempPathA(MAX_PATH, temp);
+  if (n == 0 || n >= MAX_PATH || n < 3 || temp[1] != ':') return {};
+  const char root[] = {temp[0], ':', '\\', 0};
+  // Mapped views are only guaranteed coherent on the same local computer.
+  if (::GetDriveTypeA(root) != DRIVE_FIXED) return {};
+  DWORD session = 0;
+  if (!::ProcessIdToSessionId(::GetCurrentProcessId(), &session)) return {};
+  return std::string(temp) + "shm_ipc_v6b_" + std::to_string(session) + "_" +
+      detail::hex64(detail::fnv1a64(key)) + ".dat";
+}
+}
+bool SharedMemory::create_data(const std::string& name, uint64_t size, std::string* error) {
+  close();
+  const auto path = data_path(name);
+  if (path.empty()) { if (error) *error = "data requires a local fixed-drive TEMP"; return false; }
+  HANDLE file = ::CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+  if (file == INVALID_HANDLE_VALUE) { if (error) *error = win_error(::GetLastError()); return false; }
+  NMIPC_FAULT("pub_data_object_created");
+  LARGE_INTEGER length; length.QuadPart = static_cast<LONGLONG>(size);
+  if (!::SetFilePointerEx(file, length, nullptr, FILE_BEGIN) || !::SetEndOfFile(file)) {
+    if (error) *error = win_error(::GetLastError());
+    ::CloseHandle(file); ::DeleteFileA(path.c_str()); return false;
+  }
+  HANDLE mapping = ::CreateFileMappingA(file, nullptr, PAGE_READWRITE, 0, 0, nullptr);
+  if (!mapping) {
+    if (error) *error = win_error(::GetLastError());
+    ::CloseHandle(file); ::DeleteFileA(path.c_str()); return false;
+  }
+  ::CloseHandle(file);
+  void* view = ::MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, static_cast<SIZE_T>(size));
+  if (!view) {
+    if (error) *error = win_error(::GetLastError());
+    ::CloseHandle(mapping); ::DeleteFileA(path.c_str()); return false;
+  }
+  mapping_ = mapping; base_ = view; size_ = size;
+  return true;
+}
+bool SharedMemory::open_data(const std::string& name, uint64_t size, std::string* error, bool read_only) {
+  close();
+  const auto path = data_path(name);
+  if (path.empty()) { if (error) *error = "data requires a local fixed-drive TEMP"; return false; }
+  HANDLE file = ::CreateFileA(path.c_str(), read_only ? GENERIC_READ : GENERIC_READ | GENERIC_WRITE,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+  if (file == INVALID_HANDLE_VALUE) { if (error) *error = win_error(::GetLastError()); return false; }
+  LARGE_INTEGER length;
+  if (!::GetFileSizeEx(file, &length) || length.QuadPart < 0 ||
+      static_cast<uint64_t>(length.QuadPart) != size) {
+    if (error) *error = "invalid data backing size";
+    ::CloseHandle(file); return false;
+  }
+  HANDLE mapping = ::CreateFileMappingA(file, nullptr, read_only ? PAGE_READONLY : PAGE_READWRITE, 0, 0, nullptr);
+  if (!mapping) { if (error) *error = win_error(::GetLastError()); ::CloseHandle(file); return false; }
+  ::CloseHandle(file);
+  void* view = ::MapViewOfFile(mapping, read_only ? FILE_MAP_READ : FILE_MAP_WRITE, 0, 0, static_cast<SIZE_T>(size));
+  if (!view) { if (error) *error = win_error(::GetLastError()); ::CloseHandle(mapping); return false; }
+  mapping_ = mapping; base_ = view; size_ = size;
+  return true;
+}
+bool SharedMemory::unlink_data(const std::string& name) {
+  const auto path = data_path(name);
+  if (path.empty()) return false;
+  if (::DeleteFileA(path.c_str())) return true;
+  const auto code = ::GetLastError();
+  return code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND;
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // InitLock (named mutex)
 // ---------------------------------------------------------------------------

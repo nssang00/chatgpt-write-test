@@ -176,8 +176,8 @@ struct ChannelImpl {
   Layout layout;
   os::SharedMemory seg;
 #ifdef NMIPC_SEGMENTED
-  // All attached endpoints pin read-only views. In particular, Windows
-  // named sections must survive the death of their creating publisher.
+  // B1 pins every data segment. B2 caches only data actually received,
+  // while its OS backing remains available independently of mappings.
   os::SharedMemory data[kMaxPublishers];
   os::SharedMemory writable;
   uint32_t writable_slot = kInvalidSlot;
@@ -191,6 +191,35 @@ struct ChannelImpl {
     writable_slot = kInvalidSlot;
     for (uint32_t i = 0; i < kMaxPublishers; ++i) data[i].close();
   }
+#ifdef NMIPC_LAZY_SEGMENTS
+  bool map_writer(uint32_t slot, bool ready) {
+    const auto key = data_name(slot);
+    if (!ready) {
+      // No initialized backing was advertised. A crashed first creator may
+      // have left a partial object; no subscriber could have cached it.
+      if (!os::SharedMemory::unlink_data(key)) {
+        last_error = "cannot remove incomplete data backing";
+        return false;
+      }
+      if (!writable.create_data(key, data_size(), &last_error)) return false;
+    } else if (!writable.open_data(key, data_size(), &last_error, false)) {
+      // Never recreate a READY slot backing: old samples/views may be live.
+      return false;
+    }
+    writable_slot = slot;
+    return true;
+  }
+  bool map_reader(uint32_t slot) {
+    if (data[slot].is_open()) return true;
+    return data[slot].open_data(data_name(slot), data_size(), &last_error, true);
+  }
+  bool remove_data_backings() {
+    bool ok = true;
+    for (uint32_t i = 0; i < kMaxPublishers; ++i)
+      if (!os::SharedMemory::unlink_data(data_name(i))) ok = false;
+    return ok;
+  }
+#else
   bool map_data(bool create) {
     for (uint32_t i = 0; i < kMaxPublishers; ++i) {
       const auto key = data_name(i);
@@ -210,7 +239,8 @@ struct ChannelImpl {
     writable_slot = slot;
     return true;
   }
-#endif
+#endif // NMIPC_LAZY_SEGMENTS
+#endif // NMIPC_SEGMENTED
   os::InitLock metadata_lock;
   std::shared_ptr<std::mutex> local_lock;
   ShmHeader* hdr;
@@ -232,6 +262,7 @@ struct ChannelImpl {
 #ifdef NMIPC_SEGMENTED
     const uint32_t slot = i / slot_capacity();
     const uint64_t off = uint64_t(i % slot_capacity()) * chunk_stride(options.chunk_size);
+    if (!data[slot].is_open()) return nullptr;
     return static_cast<uint8_t*>(data[slot].base()) + off;
 #else
     return bytes + layout.chunk_data_offset +
@@ -295,6 +326,9 @@ bool init_fresh_segment(ChannelImpl* im, const Layout& l,
   h->chunk_data_offset.store(l.chunk_data_offset, std::memory_order_relaxed);
   h->ring_meta_offset.store(l.ring_meta_offset, std::memory_order_relaxed);
   h->ring_cells_offset.store(l.ring_cells_offset, std::memory_order_relaxed);
+#ifdef NMIPC_LAZY_SEGMENTS
+  h->data_ready_mask.store(0, std::memory_order_relaxed);
+#endif
   h->active_pub_mask.store(0, std::memory_order_relaxed);
   h->active_sub_mask.store(0, std::memory_order_relaxed);
   h->chunk_hint.store(0, std::memory_order_relaxed);
@@ -463,7 +497,16 @@ bool open_channel(ChannelImpl* im, const std::string& name,
     im->layout = l;
     im->hdr = reinterpret_cast<ShmHeader*>(im->seg.base());
     im->bytes = static_cast<uint8_t*>(im->seg.base());
-#ifdef NMIPC_SEGMENTED
+#ifdef NMIPC_LAZY_SEGMENTS
+    // A new control lifetime cannot inherit abandoned files from an earlier
+    // lifetime (notably Windows, where the control vanishes on last close).
+    if (!im->remove_data_backings()) {
+      im->last_error = "cannot clean previous data backings";
+      im->seg.close(); im->hdr = nullptr; im->bytes = nullptr;
+      os::SharedMemory::unlink(shm);
+      return false;
+    }
+#elif defined(NMIPC_SEGMENTED)
     if (!im->map_data(true)) {
       im->seg.close();
       im->hdr = 0;
@@ -474,7 +517,9 @@ bool open_channel(ChannelImpl* im, const std::string& name,
     }
 #endif
     if (!init_fresh_segment(im, l, im->options)) {
-#ifdef NMIPC_SEGMENTED
+#ifdef NMIPC_LAZY_SEGMENTS
+      im->remove_data_backings();
+#elif defined(NMIPC_SEGMENTED)
       im->close_data();
       for (uint32_t i = 0; i < kMaxPublishers; ++i) os::SharedMemory::unlink(im->data_name(i));
 #endif
@@ -486,7 +531,7 @@ bool open_channel(ChannelImpl* im, const std::string& name,
     }
   }
 
-#ifdef NMIPC_SEGMENTED
+#if defined(NMIPC_SEGMENTED) && !defined(NMIPC_LAZY_SEGMENTS)
   if (attached && !im->map_data(false)) {
     im->seg.close();
     im->hdr = 0;
@@ -500,7 +545,10 @@ bool open_channel(ChannelImpl* im, const std::string& name,
 
 void close_channel(ChannelImpl* im) {
   im->metadata_lock.reset();
-#ifdef NMIPC_SEGMENTED
+#ifdef NMIPC_LAZY_SEGMENTS
+  im->close_data();
+  im->seg.close();
+#elif defined(NMIPC_SEGMENTED)
   // Serialize normal detach against attach, so Windows cannot lose the last
   // mapping between opening the control segment and pinning the data views.
   if (im->hdr && im->local_lock) {
@@ -749,7 +797,13 @@ Channel::ReclaimReport reclaim_locked(ChannelImpl* im) {
     const uint32_t token = detail::make_owner_token(i, epoch);
     ++rep.dead_publishers;
 
-    for (uint32_t c = 0; c < num_chunks; ++c) {
+#ifdef NMIPC_LAZY_SEGMENTS
+    const uint32_t begin = i * im->slot_capacity();
+    const uint32_t end = begin + im->slot_capacity();
+#else
+    const uint32_t begin = 0, end = num_chunks;
+#endif
+    for (uint32_t c = begin; c < end; ++c) {
       ChunkDesc* d = im->chunk_desc(c);
       // LOANED chunk owned by the dead publisher -> reclaim to FREE.
       uint64_t expected = detail::pack_chunk(kChunkLoaned, token);
@@ -852,6 +906,20 @@ Channel::Stats stats_impl(const ChannelImpl* im) {
   s.active_subscribers =
       popcount64(h->active_sub_mask.load(std::memory_order_acquire));
   s.total_published = h->publish_seq.load(std::memory_order_relaxed);
+#ifdef NMIPC_LAZY_SEGMENTS
+  s.data_segments = popcount64(h->data_ready_mask.load(std::memory_order_acquire));
+#elif defined(NMIPC_SEGMENTED)
+  s.data_segments = kMaxPublishers;
+#else
+  s.data_segments = 1;
+#endif
+#ifdef NMIPC_SEGMENTED
+  for (uint32_t i = 0; i < kMaxPublishers; ++i)
+    if (im->data[i].is_open()) ++s.local_data_mappings;
+  if (im->writable.is_open()) ++s.local_data_mappings;
+#else
+  s.local_data_mappings = 1;
+#endif
   return s;
 }
 
@@ -908,7 +976,10 @@ Channel::ReclaimReport Channel::reclaim(const std::string& name) {
 bool Channel::destroy(const std::string& name) {
   const std::string shm = detail::shm_name_for_channel(name);
   bool ok = os::SharedMemory::unlink(shm);
-#ifdef NMIPC_SEGMENTED
+#ifdef NMIPC_LAZY_SEGMENTS
+  for (uint32_t i = 0; i < kMaxPublishers; ++i)
+    if (!os::SharedMemory::unlink_data(shm + "_data_" + std::to_string(i))) ok = false;
+#elif defined(NMIPC_SEGMENTED)
   for (uint32_t i = 0; i < kMaxPublishers; ++i)
     os::SharedMemory::unlink(shm + "_data_" + std::to_string(i));
 #endif
@@ -979,7 +1050,7 @@ bool Publisher::open(const std::string& channel_name,
       os::SlotLock sl;
       if (!sl.try_acquire(channel_name, true, s)) continue;
 
-#ifdef NMIPC_SEGMENTED
+#if defined(NMIPC_SEGMENTED) && !defined(NMIPC_LAZY_SEGMENTS)
       if (!im->map_writer(s)) continue;
 #endif
       uint32_t new_epoch = (detail::slot_epoch(v) + 1) & 0xFFFFFFu;
@@ -991,16 +1062,20 @@ bool Publisher::open(const std::string& channel_name,
       }
 
       NMIPC_FAULT("pub_slot_claimed");
+#ifndef NMIPC_LAZY_SEGMENTS
       // Claimed: activate, then advertise in active_pub_mask.
       h->pub_slots[s].store(detail::pack_slot(new_epoch, kSlotActive),
                             kSC);
       h->active_pub_mask.fetch_or(1ULL << s, kSC);
+#endif
 
       impl_->slot = s;
       impl_->epoch = new_epoch;
       impl_->token = detail::make_owner_token(s, new_epoch);
       impl_->lock.move_from(sl);
+#ifndef NMIPC_LAZY_SEGMENTS
       impl_->open = true;
+#endif
       registry_add(channel_name, true, s);
       registered = true;
       break;
@@ -1017,6 +1092,33 @@ bool Publisher::open(const std::string& channel_name,
     close_channel(&impl_->channel);
     return false;
   }
+#ifdef NMIPC_LAZY_SEGMENTS
+  // Hold our OS slot liveness lock while doing possibly slow OS creation
+  // outside the topic lock. CLAIMED does not participate in fanout.
+  const uint64_t bit = 1ULL << impl_->slot;
+  const bool ready = (h->data_ready_mask.load(kSC) & bit) != 0;
+  transaction.finish();
+  const bool mapped = im->map_writer(impl_->slot, ready);
+  if (mapped) NMIPC_FAULT("pub_data_mapped");
+  MetadataGuard activate(im);
+  if (!mapped || !activate) {
+    if (activate)
+      h->pub_slots[impl_->slot].store(detail::pack_slot(impl_->epoch, kSlotFree), kSC);
+    impl_->last_error = im->last_error;
+    registry_remove(channel_name, true, impl_->slot);
+    impl_->lock.release();
+    activate.finish();
+    close_channel(im);
+    impl_->slot = kInvalidSlot;
+    impl_->epoch = 0;
+    impl_->token = kOwnerNone;
+    return false;
+  }
+  h->data_ready_mask.fetch_or(bit, kSC);
+  h->pub_slots[impl_->slot].store(detail::pack_slot(impl_->epoch, kSlotActive), kSC);
+  h->active_pub_mask.fetch_or(bit, kSC);
+  impl_->open = true;
+#endif
   impl_->last_error.clear();
   return true;
 }
@@ -1030,7 +1132,13 @@ void Publisher::close() {
       ShmHeader* h = im->hdr;
 
       // Cancel any LOANED chunks still owned by this publisher.
-      for (uint32_t c = 0; c < im->options.num_chunks; ++c) {
+#ifdef NMIPC_LAZY_SEGMENTS
+      const uint32_t begin = impl_->slot * im->slot_capacity();
+      const uint32_t end = begin + im->slot_capacity();
+#else
+      const uint32_t begin = 0, end = im->options.num_chunks;
+#endif
+      for (uint32_t c = begin; c < end; ++c) {
         ChunkDesc* d = im->chunk_desc(c);
         uint64_t expected = detail::pack_chunk(kChunkLoaned, impl_->token);
         if (free_owned_chunk(im, d, expected)) {
@@ -1396,6 +1504,9 @@ uint32_t Subscriber::slot() const {
 
 bool Subscriber::dequeue(uint32_t* out_chunk_idx) {
   if (!impl_ || !impl_->open || !out_chunk_idx) return false;
+#ifdef NMIPC_LAZY_SEGMENTS
+  impl_->last_error.clear();
+#endif
   ChannelImpl* im = &impl_->channel;
   MetadataGuard transaction(im);
   if (!transaction) return false;
@@ -1424,6 +1535,23 @@ bool Subscriber::dequeue(uint32_t* out_chunk_idx) {
           pos = rm->dequeue_pos.load(std::memory_order_relaxed);
           continue;
         }
+#ifdef NMIPC_LAZY_SEGMENTS
+        // The dequeued reader bit pins the payload until release, including
+        // during publisher death or slot reuse. No mapping I/O under lock.
+        transaction.finish();
+        if (idx >= im->options.num_chunks) {
+          impl_->last_error = "invalid chunk index in receive queue";
+          rm->dropped.fetch_add(1, std::memory_order_relaxed);
+          return false;
+        }
+        NMIPC_FAULT("sub_data_mapping");
+        if (!im->map_reader(idx / im->slot_capacity())) {
+          impl_->last_error = im->last_error;
+          rm->dropped.fetch_add(1, std::memory_order_relaxed);
+          release(idx);
+          return false;
+        }
+#endif
         rm->received.fetch_add(1, std::memory_order_relaxed);
         *out_chunk_idx = idx;
         return true;

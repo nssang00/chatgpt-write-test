@@ -143,6 +143,46 @@ bool SharedMemory::unlink(const std::string& shm_name) {
   return ::shm_unlink(shm_name.c_str()) == 0;
 }
 
+#ifdef NMIPC_LAZY_SEGMENTS
+bool SharedMemory::create_data(const std::string& name, uint64_t size, std::string* error) {
+  close();
+  // This path is only called by the exclusive CLAIMED slot owner.
+  int fd = ::shm_open(name.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
+  if (fd < 0) { if (error) *error = errno_string(errno); return false; }
+  set_cloexec(fd);
+  NMIPC_FAULT("pub_data_object_created");
+  if (::ftruncate(fd, static_cast<off_t>(size)) != 0) {
+    if (error) *error = errno_string(errno);
+    ::close(fd); ::shm_unlink(name.c_str()); return false;
+  }
+  void* p = ::mmap(0, static_cast<size_t>(size), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  if (p == MAP_FAILED) {
+    if (error) *error = errno_string(errno);
+    ::close(fd); ::shm_unlink(name.c_str()); return false;
+  }
+  fd_ = fd; base_ = p; size_ = size;
+  return true;
+}
+bool SharedMemory::open_data(const std::string& name, uint64_t size, std::string* error, bool read_only) {
+  close();
+  int fd = ::shm_open(name.c_str(), read_only ? O_RDONLY : O_RDWR, 0600);
+  if (fd < 0) { if (error) *error = errno_string(errno); return false; }
+  set_cloexec(fd);
+  struct stat st;
+  if (::fstat(fd, &st) != 0 || st.st_size < 0 || static_cast<uint64_t>(st.st_size) != size) {
+    if (error) *error = "invalid data segment size";
+    ::close(fd); return false;
+  }
+  void* p = ::mmap(0, static_cast<size_t>(size), PROT_READ | (read_only ? 0 : PROT_WRITE), MAP_SHARED, fd, 0);
+  if (p == MAP_FAILED) { if (error) *error = errno_string(errno); ::close(fd); return false; }
+  fd_ = fd; base_ = p; size_ = size;
+  return true;
+}
+bool SharedMemory::unlink_data(const std::string& name) {
+  return ::shm_unlink(name.c_str()) == 0 || errno == ENOENT;
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // InitLock
 // ---------------------------------------------------------------------------

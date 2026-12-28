@@ -65,7 +65,9 @@ static const uint32_t kInitInitializing = 1;
 static const uint32_t kInitReady = 2;
 
 static const uint32_t kMagic = 0x53484D49u;  // 'SHMI'
-#ifdef NMIPC_SEGMENTED
+#ifdef NMIPC_LAZY_SEGMENTS
+static const uint32_t kVersion = 6u;
+#elif defined(NMIPC_SEGMENTED)
 static const uint32_t kVersion = 5u;
 #else
 static const uint32_t kVersion = 4u;
@@ -108,6 +110,11 @@ struct alignas(64) ShmHeader {
   std::atomic<uint64_t> ring_meta_offset;
   std::atomic<uint64_t> ring_cells_offset;
 
+#ifdef NMIPC_LAZY_SEGMENTS
+  // Set only after the persistent slot backing has been fully created.
+  // Never clear while the control segment exists; receiver caches stay valid.
+  std::atomic<uint64_t> data_ready_mask;
+#endif
   std::atomic<uint64_t> active_pub_mask;
   std::atomic<uint64_t> active_sub_mask;
 
@@ -192,9 +199,14 @@ class Channel {
     uint32_t active_publishers;
     uint32_t active_subscribers;
     uint64_t total_published;
+    // Diagnostic only: payload segments initialized for this topic and
+    // payload mappings held by the endpoint providing this snapshot.
+    uint32_t data_segments;
+    uint32_t local_data_mappings;
     Stats()
         : free_chunks(0), loaned_chunks(0), published_chunks(0),
-          active_publishers(0), active_subscribers(0), total_published(0) {}
+          active_publishers(0), active_subscribers(0), total_published(0),
+          data_segments(0), local_data_mappings(0) {}
   };
 
   struct ReclaimReport {
