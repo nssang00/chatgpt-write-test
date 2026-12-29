@@ -14,6 +14,7 @@ namespace typed {
 
 struct PublishResult {
   bool accepted;          // false: closed endpoint, no free chunk or invalid loan
+  // accepted && delivered==0 is a valid publish (no peers or all queues full).
   uint32_t delivered;     // number of subscriber queues that accepted the message
   explicit operator bool() const { return accepted; }
 };
@@ -259,7 +260,12 @@ template<class T> class Publisher : private detail::Message<T> {
   const std::string& last_error() const { return error_; }
 
   Loan<T> loan() {
-    if (!ep_) return Loan<T>();
+    if (!ep_) {
+#ifdef NMIPC_STABLE_API
+      error_ = "publisher not open";
+#endif
+      return Loan<T>();
+    }
     const uint32_t i = ep_->template borrow<T>();
 #ifdef NMIPC_RESERVE_SEGMENTS
     error_ = ep_->last_error();
@@ -269,7 +275,12 @@ template<class T> class Publisher : private detail::Message<T> {
   PublishResult publish(const T& message) {
     Loan<T> item = loan();
     if (item) std::memcpy(item.get(), &message, sizeof(T));
-    return item.publish();
+    const PublishResult result = item.publish();
+#ifdef NMIPC_STABLE_API
+    if (!result.accepted && error_.empty())
+      error_ = ep_ && !ep_->last_error().empty() ? ep_->last_error() : "publish failed";
+#endif
+    return result;
   }
  private:
   std::shared_ptr<shm_ipc::Publisher> ep_;
@@ -304,7 +315,12 @@ template<class T> class Subscriber : private detail::Message<T> {
 
   Sample<T> take() {
     uint32_t i;
-    if (!ep_) return Sample<T>();
+    if (!ep_) {
+#ifdef NMIPC_STABLE_API
+      error_ = "subscriber not open";
+#endif
+      return Sample<T>();
+    }
     if (!ep_->dequeue(&i)) {
 #ifdef NMIPC_LAZY_SEGMENTS
       error_ = ep_->last_error();
