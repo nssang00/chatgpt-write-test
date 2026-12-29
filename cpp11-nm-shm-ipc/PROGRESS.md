@@ -122,3 +122,18 @@ receipts, with isolated reference recovery (including recovery interruption)
 and actual full N:M fanout. Stage 1 queues remain in use. This is still an
 internal qualification target; public B8 API integration, generation naming
 and OS-backed automatic discovery/cleanup need a separate implementation.
+
+### B9 stage 2 qualification (2026-12-29)
+
+Source commit `c80459b142e2e530aa284de8d8a8e40c3056746b`.
+[Actions run 52502535919](https://github.com/nssang00/chatgpt-write-test/actions/runs/52502535919) completed successfully. 12 stage-1 regression and 17 new ownership tests, each repeated three times per job. Job logs verified:
+
+| Platform | Build | Executions passed | CTest wall time |
+| --- | --- | ---: | ---: |
+| Ubuntu | Debug | 87/87 | 5.77 s |
+| Ubuntu | Release | 87/87 | 5.69 s |
+| Windows | Debug | 87/87 | 14.76 s |
+| Windows | Release | 87/87 | 15.47 s |
+| Total | | 348/348 | |
+
+Local GCC C++11: all 29 cases passed; all 17 new cases also passed with UBSan. 16:16 and 64:64 full fanout, 16 sends per publisher, exact per-source FIFO and payload checks, 4,096 and 65,536 deliveries respectively per scale test. 10 deterministic ownership fault boundaries; two repair interruptions and dual endpoint death; 20,000 sends with held/slow reader; old-generation held sample retained while a distinct pool communicates. No shared topic mutex in this experimental module. It is not the public backend: pre-created mappings and OS-confirmed child exits are provided by the test harness, and automatic discovery, independent registration, actual generation lifetime/backing management, B8 aggregate FIFO/loan semantics, and public API integration remain. The separate legacy CI workflow is excluded from these counts.
