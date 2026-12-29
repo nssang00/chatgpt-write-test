@@ -152,3 +152,20 @@ typed multi-topic endpoints, exact commit/partial fanout, paused registration/
 allocation/publish/receive/return/retire/recovery boundaries, automatic
 recovery, real ENOSPC request and old regression workloads. Final cross-
 platform qualification will be recorded from Actions logs.
+
+### B9 stages 3–6 qualification (2026-12-29)
+
+Source commit `04c5148a2540af5371232d0be3891f586e5b0037`.
+[Actions run 52506439719](https://github.com/nssang00/chatgpt-write-test/actions/runs/52506439719): all four jobs completed successfully; job logs verified.
+
+| OS | Build | Short (3 repeats) | 1000-round soak | Soak internal elapsed |
+| --- | --- | ---: | ---: | ---: |
+| Ubuntu | Release | 207/207 | 1/1 | 60.279 s |
+| Ubuntu | Debug | 207/207 | 1/1 | 61.252 s |
+| Windows | Release | 210/210 | 1/1 | 236.837 s |
+| Windows | Debug | 210/210 | 1/1 | 248.255 s |
+| Total | | 834/834 | 4/4 | |
+
+838 B9 CTest executions passed (including retained prototype regressions and the four soaks). Additional B8 comparison tests (8), external installed C++11 consumer tests (4), and actual Linux ENOSPC tests (2) also passed; not counted in the 838. Each soak used 32 application processes, 16 topics, 128 publishers, 128 subscribers, 1000 rounds, two killed apps, recovered 8 publishers/8 subscribers/8 loans and exactly 4,095,288 expected survivor deliveries. Short mixed-schema payloads covered 8 B, 64 B, 256 B, 1 KiB, 4 KiB, 64 KiB, 256 KiB, 1 MiB, with full payload checks. Separate 64:64 scale coverage is not a 1 MiB fanout test. Local GCC/UBSan: all 25 integrated scenarios passed.
+
+B9 is an opt-in qualification candidate, not a proof of fault-freedom: finite publisher pools, multiple slow readers, live held loans, bounded topic initialization, process-local locks and active/explicit (not idle-background) reclaim remain. B8 is unaffected. The integrated format is intentionally incompatible with B8. Legacy CI is separate.
