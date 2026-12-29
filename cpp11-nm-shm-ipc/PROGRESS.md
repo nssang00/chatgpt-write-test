@@ -37,3 +37,20 @@
 - Local C++11 Linux capacity test passed: exact depths 1/3/7, 100 wraps,
   32/32 defaults, held samples, per-publisher isolation, conflicts and invalid
   inputs. Added exact logical FIFO crash rollback test and cross-platform CI.
+
+## B5 verified results (code 4648764b002b9eefb6ce7749c2971d0b9ad6ef5a)
+- Actions 52412489095: Linux 101/101 (23 functional x3, 29 faults, 2 benchmarks, 1 real ENOSPC), Windows 106/106 (25 functional x3, 29 faults, 2 benchmarks). Both jobs successful.
+- Default A regression 52412488933: 8/8 jobs successful.
+- Exact capacity/FIFO tests and logical_fifo_crash passed on both OSes.
+- 64:64 (128 unique PIDs, 65,536 deliveries) median B4/B5 elapsed:
+  Linux 269/272 ms; Windows 2809/2802 ms. Both churn seeds and grouped tests passed.
+- P99 RTT (16B / 4KiB / 64KiB, us): Linux B4 4.008/4.118/3.607,
+  B5 3.467/3.677/4.078; Windows B4 150.5/145.4/150.4,
+  B5 147.6/148.4/146.6. Hosted runner results, not real-time guarantees.
+- Backing 2MiB per slot: 0 initially, 65536 bytes first loan,
+  2097152 at full occupancy in both versions and OSes.
+- Windows 96 lifetimes per version, no handle growth or data files.
+- Remaining limits: fixed topic maximum, eagerly allocated ring metadata,
+  payload commitment not decommitted until destruction, real Windows
+  system commit exhaustion untested, long multi-topic soak still pending.
+  Separate v9b namespace; no production merge.
