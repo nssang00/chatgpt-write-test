@@ -640,3 +640,40 @@ queue budget and fair polling across publisher links, reserved headroom for
 healthy subscribers, independent registration/discovery progress, then run
 existing B8 N:M, churn and deterministic fault qualification on a new wire
 namespace. Preserve B8 until all gates pass.
+
+### B9 stage 2: shared ownership and crash replay
+
+`src/b9_ownership.hpp` adds a generation-scoped publisher-owned pool and
+atomic per-reader receipts. The data queue is still SPSC; taking a sample
+records Held **before** committing dequeue. Returning a sample records
+Returned before attempting the SPSC return notification. The receipt, not
+the return notification, is authoritative. A paused reader's live sample
+must not be reclaimed; a returned sample may be reused even if the return
+notification is interrupted. Queued receipts without a committed token can
+be reclaimed once the exact publisher generation has irrevocably exited.
+A reader racing publisher recovery can transition Queued to Held; the
+recovery CAS cannot clear Held. Recovery is repeatable after interruption.
+
+A publisher admits one outstanding unpublished loan and each link has a
+fixed outstanding (queued + held) credit cap. The prototype reserves pool
+capacity above the sum of all link credits so permanently slow readers
+cannot exhaust the healthy writer's ability to loan. This is a deliberately
+conservative memory policy, not yet B8's lazy allocation or subscriber-wide
+FIFO budget. All references across process boundaries are indices and
+generation/serial values; mappings are pre-created and kept alive by the
+test harness. A generation is never reset in place while any reader may
+still hold it.
+
+The recovery calls require external proof of exact endpoint exit. Tests
+use OS-confirmed child termination, not a heartbeat timeout. They do **not**
+implement automatic process discovery, liveness authority, generation
+allocation, unlink/lifetime coordination, or dynamic connection restart
+in the public API. B8 is unchanged; this is a transport/ownership
+qualification, not a deployable B9 replacement.
+
+New tests cover held samples, late/duplicate returns, 10 publication/read/
+return fault boundaries, two interrupted-recovery cases, dual endpoint
+death, replacement-generation retention, and real 16:16 / 64:64 independent
+process fanout (4,096 / 65,536 deliveries, all payloads checked). The lossless
+scale test uses a test-only four-message burst barrier; it is not a
+throughput benchmark. Run with `ctest -L b9_ownership`.

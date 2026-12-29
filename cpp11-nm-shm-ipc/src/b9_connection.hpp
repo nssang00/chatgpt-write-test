@@ -54,6 +54,31 @@ struct Ring {
 #endif
     return true;
   }
+  // Two-phase consumer: pin the payload in a shared ledger BEFORE
+  // committing the dequeue. Only this ring's consumer may call either.
+  bool peek(Token& token) const {
+    const uint64_t r = read.load(std::memory_order_relaxed);
+    if (r == write.load(std::memory_order_acquire)) return false;
+    token = cells[r & (Capacity - 1)];
+    return true;
+  }
+  void consume() {
+    const uint64_t r = read.load(std::memory_order_relaxed);
+    read.store(r + 1, std::memory_order_release);
+  }
+  // Only AFTER the single writer has irreversibly exited. Cells cannot be
+  // overwritten then, even while the live reader advances its read index.
+  bool contains_after_writer_exit(const Token& t) const {
+    const uint64_t r = read.load(std::memory_order_acquire);
+    const uint64_t w = write.load(std::memory_order_acquire);
+    const uint64_t n = w-r;
+    if (n > Capacity) return false;
+    for (uint64_t i=0; i<n; ++i) {
+      const Token& x = cells[(r+i)&(Capacity-1)];
+      if (x.serial==t.serial && x.chunk==t.chunk && x.bytes==t.bytes) return true;
+    }
+    return false;
+  }
   // Exactly one reader. A death before advancing read leaves the entry
   // committed; after advancing it the entry is consumed. No reserved hole.
   bool pop(Token& token, const char* before_commit, const char* after_commit) {

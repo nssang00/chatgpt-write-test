@@ -114,3 +114,11 @@ Each job ran 12 cases three times, confirmed against the job logs:
 | Total | | 144/144 | |
 
 Includes 8 deterministic pre/post commit kill boundaries, independent-link progress during a live pause and after OS termination, full/empty and counter wrap, stale/duplicate return checks, slow-link isolation, plus 16 producer and 16 consumer child processes with 160,000 checked in-place payloads per scale execution. The fixture pins shared mappings. This result applies to the B9 connection prototype only, not to public N:M discovery, fanout, allocator or crash-safe generation reclamation. B8 remains the current API backend with its shared metadata mutex. The general legacy CI workflow is separate and was not part of this count.
+
+## B9 stage 2: shared ownership and recovery
+
+Implemented the generation-scoped atomic ledger and source-of-truth
+receipts, with isolated reference recovery (including recovery interruption)
+and actual full N:M fanout. Stage 1 queues remain in use. This is still an
+internal qualification target; public B8 API integration, generation naming
+and OS-backed automatic discovery/cleanup need a separate implementation.
