@@ -54,3 +54,14 @@
   payload commitment not decommitted until destruction, real Windows
   system commit exhaustion untested, long multi-topic soak still pending.
   Separate v9b namespace; no production merge.
+
+## B6/B7 local verification
+- B6 baseline local Linux: 5/5 (4/16/32/64 apps, 4/8/16/32 topics,
+  100-round case). 64 apps: 32,056 exact surviving deliveries; 100 rounds:
+  408,888 exact deliveries. Each case killed two applications retaining
+  8 loans and 8 taken samples, reclaimed 8 pub and 8 sub slots, restarted.
+- B7 local Linux: 16 subscribers shared one read view; eight simultaneous
+  subscriber threads also shared one view. FD count returned to baseline.
+  64-app and 100-round cases passed; no changes to SHM wire layout.
+- B8 installs the B7 candidate separately, adds explicit diagnostics and
+  mixed-version+1000-round trials. No production merge or deployed change.
