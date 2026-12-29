@@ -91,3 +91,10 @@
   physical FIFO metadata and high-water payload commitment unchanged;
   live-but-hung peer holding topic metadata lock not solved; actual
   Windows system-wide commit exhaustion not exercised. No merge to main.
+
+## B9 stage 1 (experimental)
+
+B8 is retained. Added internal generation-scoped SPSC data/return rings and
+publisher-local per-link credits, with independent pause/kill verification.
+The public N:M API still uses B8's metadata lock. Lifecycle and crash-safe
+payload ownership integration are outstanding; do not deploy as replacement.

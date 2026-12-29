@@ -1,0 +1,31 @@
+name: cpp11-ipc-b9
+on:
+  push:
+    branches: ['experiment/publisher-segments-b9']
+    paths:
+      - 'cpp11-nm-shm-ipc/**'
+      - '.github/workflows/cpp11-ipc-b9.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  connection:
+    name: B9 connection / ${{ matrix.os }} / ${{ matrix.config }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        config: [Debug, Release]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S cpp11-nm-shm-ipc -B build-b9 -DNMIPC_BUILD_B9=ON -DCMAKE_BUILD_TYPE=${{ matrix.config }}
+      - name: Build C++11 connection tests
+        run: cmake --build build-b9 --config ${{ matrix.config }} --parallel 4 --target test_b9_connection
+      - name: B9 connection (3 repetitions per case)
+        run: ctest --test-dir build-b9 -C ${{ matrix.config }} -L b9_connection -V --repeat until-fail:3
+      - name: Clean Linux test mappings
+        if: always() && runner.os == 'Linux'
+        run: rm -f /dev/shm/shm_ipc_v4_b9_pair_*

@@ -589,3 +589,54 @@ production deployment. Empty FIFO is normal (false and empty last_error);
 closed endpoint and publisher exhaustion have explicit error strings.
 Accepted publish with delivered=0 is valid (no subscriber or full FIFOs).
 Payload commit stays monotonic and FIFO metadata stays bounded/preallocated.
+
+### B9 stage 1: isolated SPSC transport experiment
+
+Branch `experiment/publisher-segments-b9`, opt-in `-DNMIPC_BUILD_B9=ON`.
+B8 (`nmipc_context` and the installed `nmipc::ipc`) is unchanged. **This is
+an internal transport prototype, not a new N:M library/backend yet.**
+
+* `src/b9_connection.hpp` provides two independent bounded SPSC rings per
+  immutable publisher/subscriber generation pair: data tokens and returns.
+  Only the producer of a ring advances its committed write position; only the
+  consumer advances the read position. No shared mutex or CAS retry loop.
+  The write-position release store is the commit point; an interrupted
+  uncommitted write is invisible. A committed token survives the writer's
+  death while the backing remains mapped.
+* Publisher-local per-link credits bound outstanding references, including
+  taken samples, independently of other links. Returns must match serial,
+  chunk and size. A failed send must roll back the reservation. In this
+  stage credits are not shared/persistent, and link depth caps outstanding
+  references rather than B8's aggregate queued-only subscriber limit.
+* A connection is never reset while either endpoint might still access it.
+  Use a new generation; an old publisher's data backing must remain pinned
+  while an old subscriber holds data. The prototype does not implement OS
+  endpoint discovery, generation allocation, dead-peer reclamation or
+  old-generation mapping lifetime management. The test fixture's controller
+  keeps the shared mapping alive. It does not reclaim a paused peer.
+* C++11, native lock-free 32/64-bit atomics, tested on shared mappings;
+  thread-affine SPSC roles. This tests cooperative processes, not arbitrary
+  corrupted shared memory. The queue primitive has bounded steps but the
+  OS/allocator/whole library is not claimed to be wait-free.
+
+Tests: counter wrap, FIFO/full/empty, invalid/duplicate return, slow link
+credits, concurrent links (16), 16 independent producer and 16 independent
+consumer processes validating 160,000 in-place payloads and returns, and
+8 deterministic pre/post commit pause+kill boundaries across send, take,
+return and collect. While a victim is paused, a different link exchanges
+20,000 tokens and returns; post-death commit visibility and replacement-link
+traffic are checked. This is not a test of N:M discovery/fanout or B8 mutex
+removal. Test fault hooks are not enabled in production targets.
+
+```sh
+cmake -S . -B build-b9 -DNMIPC_BUILD_B9=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-b9 --config Release --target test_b9_connection
+ctest --test-dir build-b9 -C Release -L b9_connection -V --repeat until-fail:3
+```
+
+Next gates before wiring into the public API: crash-safe generation-scoped
+payload lifetime and reclamation with recovery interruption, subscriber-wide
+queue budget and fair polling across publisher links, reserved headroom for
+healthy subscribers, independent registration/discovery progress, then run
+existing B8 N:M, churn and deterministic fault qualification on a new wire
+namespace. Preserve B8 until all gates pass.
