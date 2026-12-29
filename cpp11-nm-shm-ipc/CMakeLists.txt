@@ -472,3 +472,35 @@ foreach(point ${B3_FAULT_POINTS} pub_before_commit pub_after_commit pub_commit_a
   set_tests_properties(context_fault_${point} PROPERTIES TIMEOUT 360 LABELS context_fault)
 endforeach()
 endif()
+
+# B8: installable candidate using the B7 cache, same v9b wire ABI as B5.
+# Explicit opt-in: default production A target is unchanged.
+if(NMIPC_BUILD_AB)
+target_compile_definitions(nmipc_context PUBLIC NMIPC_STABLE_API)
+target_compile_definitions(nmipc_context_fault PUBLIC NMIPC_STABLE_API)
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+set_property(TARGET nmipc_context PROPERTY EXPORT_NAME ipc)
+set_property(TARGET nmipc_context PROPERTY INTERFACE_INCLUDE_DIRECTORIES
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>;$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+target_compile_features(nmipc_context PUBLIC cxx_std_11)
+if(UNIX AND NOT APPLE AND RT_LIBRARY)
+  set_property(TARGET nmipc_context PROPERTY INTERFACE_LINK_LIBRARIES "Threads::Threads;rt")
+endif()
+add_library(nmipc::ipc ALIAS nmipc_context)
+install(TARGETS nmipc_context EXPORT nmipcTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(EXPORT nmipcTargets NAMESPACE nmipc:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/nmipc)
+configure_package_config_file(cmake/nmipcConfig.cmake.in
+  "${CMAKE_CURRENT_BINARY_DIR}/nmipcConfig.cmake"
+  INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/nmipc)
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/nmipcConfigVersion.cmake"
+  VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/nmipcConfig.cmake"
+  "${CMAKE_CURRENT_BINARY_DIR}/nmipcConfigVersion.cmake"
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/nmipc)
+add_test(NAME mixed_b5_b8 COMMAND test_multi_topic_b7 16 8 4 $<TARGET_FILE:test_multi_topic_b6>)
+set_tests_properties(mixed_b5_b8 PROPERTIES TIMEOUT 480 LABELS b8_validation)
+add_test(NAME soak_b8 COMMAND test_multi_topic_b7 32 16 1000)
+set_tests_properties(soak_b8 PROPERTIES TIMEOUT 600 LABELS b8_validation)
+endif()
