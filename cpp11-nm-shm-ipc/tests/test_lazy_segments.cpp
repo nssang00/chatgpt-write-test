@@ -89,7 +89,11 @@ int run(const std::string& exe) {
     sub.release(idx);
     const auto after=sub.stats();
 #ifdef NMIPC_LAZY_SEGMENTS
+#ifdef NMIPC_SHARED_CONTEXT
+    REQUIRE(first.local_data_mappings==1 && writer_stats.local_data_mappings==2);
+#else
     REQUIRE(first.local_data_mappings==1 && writer_stats.local_data_mappings==1);
+#endif
 #if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
     REQUIRE(after.data_segments==64 && after.local_data_mappings==2);
     REQUIRE(writer_stats.local_data_handles==65 && after.local_data_handles==64);
@@ -97,7 +101,11 @@ int run(const std::string& exe) {
     REQUIRE(after.data_segments==2 && after.local_data_mappings==2);
 #endif
     REQUIRE(admin.open(c.name,options));
+#ifdef NMIPC_SHARED_CONTEXT
+    REQUIRE(admin.stats().local_data_mappings==2);
+#else
     REQUIRE(admin.stats().local_data_mappings==0);
+#endif
 #else
     REQUIRE(admin.open(c.name,options));
 #endif
