@@ -1,0 +1,50 @@
+name: cpp11-ipc-stable
+on:
+  push:
+    branches: ['experiment/publisher-segments-stable']
+    paths:
+      - 'cpp11-nm-shm-ipc/**'
+      - '.github/workflows/cpp11-ipc-stable.yml'
+  workflow_dispatch:
+jobs:
+  compare:
+    name: B6/B7/B8 verification / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S cpp11-nm-shm-ipc -B build-ab -DCMAKE_BUILD_TYPE=Release -DNMIPC_BUILD_AB=ON
+      - name: Build comparison and candidate
+        run: cmake --build build-ab --config Release --parallel 4 --target test_multi_topic_b6 test_multi_topic_b7 test_shared_context_b5 test_shared_context_b7 test_capacity_options_b7 test_reserve_growth_b7 test_commit_failure_b7 test_lazy_segments_b7 test_ab_isolation_b7 test_process_scale_b7 test_max_endpoints_b7 test_process_churn_b7 test_rate_mix_b7 benchmark_ipc_b5 benchmark_ipc_b7 test_fault_injection_b7
+      - name: Windows section lifetime
+        if: runner.os == 'Windows'
+        run: cmake --build build-ab --config Release --target test_handles_lifecycle_b7
+      - name: B6 baseline and B8 multi-topic comparison
+        run: ctest --test-dir build-ab -C Release -V -R "^multi_b[67]_" --repeat until-fail:2
+      - name: B7 shared cache and B8 regression
+        run: ctest --test-dir build-ab -C Release -V -L "context_compare|context_functional" --repeat until-fail:3
+      - name: B8 29 deterministic crash recovery checks
+        run: ctest --test-dir build-ab -C Release -V -L context_fault
+      - name: Real Linux ENOSPC in private tmpfs
+        if: runner.os == 'Linux'
+        run: sudo unshare --mount --propagation private sh -c 'mount -t tmpfs -o size=8m tmpfs /dev/shm && exec "$1" --real-enospc' sh "$PWD/build-ab/test_commit_failure_b7"
+      - name: B5 and B8 benchmark
+        run: ctest --test-dir build-ab -C Release -V -R "^(capacity_benchmark_b5|context_benchmark_b7)$"
+      - name: Mixed versions and 1000-round sustained load
+        run: ctest --test-dir build-ab -C Release -V -L b8_validation
+      - name: Install candidate
+        run: cmake --install build-ab --config Release --prefix "${{ github.workspace }}/stage"
+      - name: Configure independent C++11 consumer
+        run: cmake -S cpp11-nm-shm-ipc/tests/package_consumer -B build-consumer -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=${{ github.workspace }}/stage"
+      - name: Build and test installed library
+        run: |
+          cmake --build build-consumer --config Release --parallel 4
+          ctest --test-dir build-consumer -C Release -V
+      - name: Clean experiment objects
+        if: always() && runner.os == 'Linux'
+        run: rm -f /dev/shm/shm_ipc_v9b_* 2>/dev/null || true
