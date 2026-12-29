@@ -1345,9 +1345,19 @@ uint32_t Publisher::slot() const {
 }
 
 uint32_t Publisher::borrow_sized(uint32_t payload_size) {
-  if (!impl_ || !impl_->open) return kInvalidChunk;
+  if (!impl_ || !impl_->open) {
+#ifdef NMIPC_STABLE_API
+    if (impl_) impl_->last_error = "publisher not open";
+#endif
+    return kInvalidChunk;
+  }
   ChannelImpl* im = &impl_->channel;
-  if (payload_size > im->options.chunk_size) return kInvalidChunk;
+  if (payload_size > im->options.chunk_size) {
+#ifdef NMIPC_STABLE_API
+    impl_->last_error = "payload exceeds topic capacity";
+#endif
+    return kInvalidChunk;
+  }
 #ifdef NMIPC_RESERVE_SEGMENTS
   // A thread-affine publisher exclusively owns its slot. Commit outside the
   // topic lock, then publish the monotonically increasing eligible prefix.
@@ -1382,7 +1392,12 @@ uint32_t Publisher::borrow_sized(uint32_t payload_size) {
       }
     }
     if (!swept) { reclaim_locked(im); swept = true; continue; }
-    if (active == cap) return kInvalidChunk;
+    if (active == cap) {
+#ifdef NMIPC_STABLE_API
+      impl_->last_error = "publisher capacity exhausted";
+#endif
+      return kInvalidChunk;
+    }
     const uint32_t increment = batch < cap - active ? batch : cap - active;
     transaction.finish();
     NMIPC_FAULT("pub_before_commit");
@@ -1461,19 +1476,42 @@ void* Publisher::payload_raw(uint32_t chunk_idx) {
 bool Publisher::publish(uint32_t chunk_idx, uint32_t payload_size,
                         uint32_t* out_delivered) {
   if (out_delivered) *out_delivered = 0;
-  if (!impl_ || !impl_->open) return false;
+  if (!impl_ || !impl_->open) {
+#ifdef NMIPC_STABLE_API
+    if (impl_) impl_->last_error = "publisher not open";
+#endif
+    return false;
+  }
   ChannelImpl* im = &impl_->channel;
+#ifdef NMIPC_STABLE_API
+  impl_->last_error.clear();
+  if (chunk_idx >= im->options.num_chunks || payload_size > im->options.chunk_size) {
+    impl_->last_error = "invalid chunk index or payload size";
+    return false;
+  }
+#else
   if (chunk_idx >= im->options.num_chunks) return false;
   if (payload_size > im->options.chunk_size) return false;
+#endif
   MetadataGuard transaction(im);
-  if (!transaction) return false;
+  if (!transaction) {
+#ifdef NMIPC_STABLE_API
+    impl_->last_error = im->last_error;
+#endif
+    return false;
+  }
 
   ShmHeader* h = im->hdr;
   ChunkDesc* d = im->chunk_desc(chunk_idx);
   const uint64_t expected_loaned =
       detail::pack_chunk(kChunkLoaned, impl_->token);
   uint64_t cur = d->state_owner.load(kSC);
-  if (cur != expected_loaned) return false;
+  if (cur != expected_loaned) {
+#ifdef NMIPC_STABLE_API
+    impl_->last_error = "invalid or no longer owned loan";
+#endif
+    return false;
+  }
   h->pending_publish.store(chunk_idx, kSC);
   std::atomic_thread_fence(kSC);
 
@@ -1736,13 +1774,23 @@ uint32_t Subscriber::slot() const {
 }
 
 bool Subscriber::dequeue(uint32_t* out_chunk_idx) {
-  if (!impl_ || !impl_->open || !out_chunk_idx) return false;
+  if (!impl_ || !impl_->open || !out_chunk_idx) {
+#ifdef NMIPC_STABLE_API
+    if (impl_) impl_->last_error = "subscriber not open or invalid output argument";
+#endif
+    return false;
+  }
 #ifdef NMIPC_LAZY_SEGMENTS
   impl_->last_error.clear();
 #endif
   ChannelImpl* im = &impl_->channel;
   MetadataGuard transaction(im);
-  if (!transaction) return false;
+  if (!transaction) {
+#ifdef NMIPC_STABLE_API
+    impl_->last_error = im->last_error;
+#endif
+    return false;
+  }
   RingMeta* rm = im->ring_meta(impl_->slot);
   RingCell* cells = im->ring_cells(impl_->slot);
   const uint64_t mask = static_cast<uint64_t>(im->options.ring_capacity - 1);
