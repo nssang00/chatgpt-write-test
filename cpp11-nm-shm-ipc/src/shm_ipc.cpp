@@ -169,6 +169,39 @@ uint64_t registry_sub_mask(const std::string& channel) {
 
 } // namespace
 
+#ifdef NMIPC_SHARED_CONTEXT
+namespace {
+// Process-local cache of read-only payload mappings and Windows section pins.
+// No publisher writer view, queue, slot, or crash-journal state is shared here.
+struct ReaderCache {
+  std::mutex mutex;
+  os::SharedMemory data[kMaxPublishers];
+  const uint64_t size;
+#ifdef _WIN32
+  bool pinned = false;
+#endif
+  explicit ReaderCache(uint64_t bytes) : size(bytes) {}
+};
+
+std::shared_ptr<ReaderCache> reader_cache_for(const std::string& name, uint64_t size) {
+  static std::mutex registry_lock;
+  static std::map<std::string, std::weak_ptr<ReaderCache>> registry;
+  std::lock_guard<std::mutex> lock(registry_lock);
+  for (auto it = registry.begin(); it != registry.end();) {
+    if (it->second.expired()) it = registry.erase(it);
+    else ++it;
+  }
+  auto cache = registry[name].lock();
+  if (cache && cache->size != size) return {};
+  if (!cache) {
+    cache = std::make_shared<ReaderCache>(size);
+    registry[name] = cache;
+  }
+  return cache;
+}
+} // namespace
+#endif
+
 // ---------------------------------------------------------------------------
 // ChannelImpl
 // ---------------------------------------------------------------------------
@@ -181,7 +214,19 @@ struct ChannelImpl {
 #ifdef NMIPC_SEGMENTED
   // B1 pins every data segment. B2 caches only data actually received,
   // while its OS backing remains available independently of mappings.
+#ifdef NMIPC_SHARED_CONTEXT
+  std::shared_ptr<ReaderCache> reader_cache;
+  os::SharedMemory& reader(uint32_t slot) const { return reader_cache->data[slot]; }
+  bool acquire_readers() {
+    reader_cache = reader_cache_for(name, data_size());
+    if (!reader_cache) last_error = "process topic reader cache size mismatch";
+    return bool(reader_cache);
+  }
+#else
   os::SharedMemory data[kMaxPublishers];
+  os::SharedMemory& reader(uint32_t slot) { return data[slot]; }
+  const os::SharedMemory& reader(uint32_t slot) const { return data[slot]; }
+#endif
   os::SharedMemory writable;
   uint32_t writable_slot = kInvalidSlot;
   uint32_t slot_capacity() const { return options.num_chunks / kMaxPublishers; }
@@ -192,18 +237,35 @@ struct ChannelImpl {
   void close_data() {
     writable.close();
     writable_slot = kInvalidSlot;
+#ifdef NMIPC_SHARED_CONTEXT
+    reader_cache.reset();
+#else
     for (uint32_t i = 0; i < kMaxPublishers; ++i) data[i].close();
+#endif
   }
 #if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
   // Section objects survive publisher death even before the first dequeue.
   // No background worker, remote handles, or file-backed data are necessary.
   bool pin_data(bool create) {
+#ifdef NMIPC_SHARED_CONTEXT
+    if (!acquire_readers()) return false;
+    std::lock_guard<std::mutex> guard(reader_cache->mutex);
+    if (reader_cache->pinned) return !create;
+#endif
     for (uint32_t i = 0; i < kMaxPublishers; ++i) {
-      if (!data[i].pin_section(data_name(i), data_size(), create, &last_error)) {
+      if (!reader(i).pin_section(data_name(i), data_size(), create, &last_error)) {
+#ifdef NMIPC_SHARED_CONTEXT
+        // Do not destroy a cache while holding its own mutex.
+        for (uint32_t j = 0; j < kMaxPublishers; ++j) reader(j).close();
+#else
         close_data();
+#endif
         return false;
       }
     }
+#ifdef NMIPC_SHARED_CONTEXT
+    reader_cache->pinned = true;
+#endif
     return true;
   }
   bool map_writer(uint32_t slot, bool) {
@@ -217,7 +279,10 @@ struct ChannelImpl {
     return true;
   }
   bool map_reader(uint32_t slot) {
-    return data[slot].map_pinned_read_only(&last_error);
+#ifdef NMIPC_SHARED_CONTEXT
+    std::lock_guard<std::mutex> guard(reader_cache->mutex);
+#endif
+    return reader(slot).map_pinned_read_only(&last_error);
   }
 #elif defined(NMIPC_LAZY_SEGMENTS)
   bool map_writer(uint32_t slot, bool ready) {
@@ -238,8 +303,11 @@ struct ChannelImpl {
     return true;
   }
   bool map_reader(uint32_t slot) {
-    if (data[slot].is_open()) return true;
-    return data[slot].open_data(data_name(slot), data_size(), &last_error, true);
+#ifdef NMIPC_SHARED_CONTEXT
+    std::lock_guard<std::mutex> guard(reader_cache->mutex);
+#endif
+    if (reader(slot).is_open()) return true;
+    return reader(slot).open_data(data_name(slot), data_size(), &last_error, true);
   }
   bool remove_data_backings() {
     bool ok = true;
@@ -290,8 +358,11 @@ struct ChannelImpl {
 #ifdef NMIPC_SEGMENTED
     const uint32_t slot = i / slot_capacity();
     const uint64_t off = uint64_t(i % slot_capacity()) * chunk_stride(options.chunk_size);
-    if (!data[slot].is_open()) return nullptr;
-    return static_cast<uint8_t*>(data[slot].base()) + off;
+#ifdef NMIPC_SHARED_CONTEXT
+    std::lock_guard<std::mutex> guard(reader_cache->mutex);
+#endif
+    if (!reader(slot).is_open()) return nullptr;
+    return static_cast<uint8_t*>(reader(slot).base()) + off;
 #else
     return bytes + layout.chunk_data_offset +
            static_cast<uint64_t>(i) * chunk_stride(options.chunk_size);
@@ -545,6 +616,7 @@ bool open_channel(ChannelImpl* im, const std::string& name,
     im->bytes = static_cast<uint8_t*>(im->seg.base());
 #if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
     if (!im->pin_data(true)) {
+      im->close_data();
       im->seg.close(); im->hdr = nullptr; im->bytes = nullptr;
       return false;
     }
@@ -586,6 +658,7 @@ bool open_channel(ChannelImpl* im, const std::string& name,
 
 #if defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS)
   if (attached && !im->pin_data(false)) {
+    im->close_data();
     im->seg.close(); im->hdr = nullptr; im->bytes = nullptr;
     return false;
   }
@@ -594,6 +667,12 @@ bool open_channel(ChannelImpl* im, const std::string& name,
     im->seg.close();
     im->hdr = 0;
     im->bytes = 0;
+    return false;
+  }
+#endif
+#if defined(NMIPC_SHARED_CONTEXT) && !defined(_WIN32)
+  if (!im->acquire_readers()) {
+    im->seg.close(); im->hdr = nullptr; im->bytes = nullptr;
     return false;
   }
 #endif
@@ -985,12 +1064,15 @@ Channel::Stats stats_impl(const ChannelImpl* im) {
   s.data_segments = 1;
 #endif
 #ifdef NMIPC_SEGMENTED
+#ifdef NMIPC_SHARED_CONTEXT
+  std::lock_guard<std::mutex> guard(im->reader_cache->mutex);
+#endif
   for (uint32_t i = 0; i < kMaxPublishers; ++i)
-    if (im->data[i].is_open()) ++s.local_data_mappings;
+    if (im->reader(i).is_open()) ++s.local_data_mappings;
   if (im->writable.is_open()) ++s.local_data_mappings;
 #ifdef _WIN32
   for (uint32_t i = 0; i < kMaxPublishers; ++i)
-    if (im->data[i].has_handle()) ++s.local_data_handles;
+    if (im->reader(i).has_handle()) ++s.local_data_handles;
   if (im->writable.has_handle()) ++s.local_data_handles;
 #endif
 #else
