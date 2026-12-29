@@ -21,3 +21,17 @@
   existing topic. Optional subscriber-specific depth up to the topic bound.
 - B4 backing activation unchanged. Legacy numeric open retains B4 sizing.
 - No production merge; separate target nmipc_capacity and CI comparison.
+
+## B6–B8 candidate
+- B6: unchanged B5 baseline, 4/16/32/64 independent apps, four PUB/SUB pairs
+  each, 4/8/16/32 topics, exact FIFO/fanout, kill two apps retaining samples
+  and loans, recovery/restart, zero retained chunks after each phase.
+- B7: shared process-local read-only data views and Windows section pins
+  per topic, weak lifetime registry; writers, slots and FIFOs independent.
+  Same v9b wire layout; no topic-global extra locks, no pipe/UDS.
+- B8: opt-in CMake install/export nmipc::ipc, consistent error strings,
+  independent installed consumer, mixed B5/B8 process and sustained test.
+- Acceptance: all B5 affected tests, GNU/MSVC package consumer, 29 fault
+  points, 1000-round soak, actual resource deltas. No production deployment.
+- Deferred: changing shared FIFO physical layout, decommit, hang detection;
+  these need separate design and qualification. Process crash is not hang.
