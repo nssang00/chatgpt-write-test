@@ -566,3 +566,26 @@ power of two internally). A full subscriber drops the incoming reference
 without blocking other subscribers; exhausted publisher capacity returns
 an unsuccessful publish/loan. This is bounded growth, not unlimited FIFO.
 B5 and B4 endpoints cannot communicate across their separate namespaces.
+
+### B8 candidate (B7 shared read cache)
+The experimental target `nmipc_context` uses the same B5 v9b shared layout,
+with a weak process-local cache of read-only payload views and Windows pins.
+A writer still has a private writable view; each subscriber has its own FIFO.
+The cache is released by the last local endpoint (including outstanding
+RAII samples), not by closing an arbitrary publisher. Endpoints remain
+thread-affine; different endpoints may be used from different threads.
+B5 and B8 processes can join the same topic. Do not link both implementations
+into one process; do not destroy a topic while any endpoint is alive.
+
+```sh
+cmake -S . -B build -DNMIPC_BUILD_AB=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --target nmipc_context
+cmake --install build --config Release --prefix ./install
+```
+An independent CMake application uses `find_package(nmipc 1 CONFIG REQUIRED)`
+and `target_link_libraries(my_app PRIVATE nmipc::ipc)` plus C++11.
+The original default target remains unchanged. This is a candidate, not a
+production deployment. Empty FIFO is normal (false and empty last_error);
+closed endpoint and publisher exhaustion have explicit error strings.
+Accepted publish with delivered=0 is valid (no subscriber or full FIFOs).
+Payload commit stays monotonic and FIFO metadata stays bounded/preallocated.
