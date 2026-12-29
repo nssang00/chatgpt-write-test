@@ -408,3 +408,16 @@ foreach(point ${B3_FAULT_POINTS} pub_before_commit pub_after_commit pub_commit_a
   set_tests_properties(capacity_fault_${point} PROPERTIES TIMEOUT 360 LABELS capacity_fault)
 endforeach()
 endif()
+
+# B6: exact multi-topic application-level fault isolation using B5 unchanged.
+if(NMIPC_BUILD_AB)
+add_ab_exe(test_multi_topic_b6 test_multi_topic nmipc_capacity)
+foreach(case "4;4;4" "16;8;4" "32;16;4" "64;32;4" "32;16;100")
+  list(GET case 0 apps)
+  list(GET case 1 topics)
+  list(GET case 2 rounds)
+  add_test(NAME multi_b6_${apps}_${topics}_${rounds} COMMAND test_multi_topic_b6 ${apps} ${topics} ${rounds})
+  set_tests_properties(multi_b6_${apps}_${topics}_${rounds} PROPERTIES TIMEOUT 480 LABELS multi_b6)
+endforeach()
+endif()
+
