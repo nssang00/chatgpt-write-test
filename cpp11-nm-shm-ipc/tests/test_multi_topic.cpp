@@ -99,7 +99,7 @@ struct Run {
     }
   }
 };
-int run(const std::string& exe,unsigned n,unsigned topics,unsigned rounds) {
+int run(const std::string& exe,unsigned n,unsigned topics,unsigned rounds,const std::string& alternate = "") {
   REQUIRE(n>=4&&n<=64&&topics>=4&&topics<=32&&rounds>=4&&rounds<=1000);
   Run r(n,topics,rounds);
   auto begin=std::chrono::steady_clock::now();
@@ -108,7 +108,7 @@ int run(const std::string& exe,unsigned n,unsigned topics,unsigned rounds) {
     REQUIRE(r.admin.back()->open(topic(r.root,t),ChannelOptions(32*shm_ipc::kMaxPublishers,sizeof(Msg),64,32,64)));
   }
   auto spawn=[&](unsigned a,unsigned start) {
-    r.children[a]=spawn_child(exe,{"child",r.root,r.base,std::to_string(a),std::to_string(n),std::to_string(topics),std::to_string(start),std::to_string(rounds)});
+    r.children[a]=spawn_child(!alternate.empty() && a%2 ? alternate : exe,{"child",r.root,r.base,std::to_string(a),std::to_string(n),std::to_string(topics),std::to_string(start),std::to_string(rounds)});
     return r.children[a].valid;
   };
   for(unsigned a=0;a<n;++a) REQUIRE(spawn(a,0));
@@ -155,6 +155,6 @@ int run(const std::string& exe,unsigned n,unsigned topics,unsigned rounds) {
 int main(int argc,char** argv) {
   if(argc==9&&std::string(argv[1])=="child")
     return worker(argv[2],argv[3],parse_int(argv[4]),parse_int(argv[5]),parse_int(argv[6]),parse_int(argv[7]),parse_int(argv[8]));
-  if(argc==4) return run(current_executable_path(argv[0]),parse_int(argv[1]),parse_int(argv[2]),parse_int(argv[3]));
+  if(argc==4||argc==5) return run(current_executable_path(argv[0]),parse_int(argv[1]),parse_int(argv[2]),parse_int(argv[3]),argc==5?argv[4]:"");
   return 2;
 }
