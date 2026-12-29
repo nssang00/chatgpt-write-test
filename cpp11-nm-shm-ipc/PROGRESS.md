@@ -98,3 +98,19 @@ B8 is retained. Added internal generation-scoped SPSC data/return rings and
 publisher-local per-link credits, with independent pause/kill verification.
 The public N:M API still uses B8's metadata lock. Lifecycle and crash-safe
 payload ownership integration are outstanding; do not deploy as replacement.
+
+### B9 stage 1 qualification (2026-12-29)
+
+Source commit `da20fdb06140e6ba7d86c5dea6fc64e1d74fd810`.
+[GitHub Actions run 52496419293](https://github.com/nssang00/chatgpt-write-test/actions/runs/52496419293) completed successfully.
+Each job ran 12 cases three times, confirmed against the job logs:
+
+| Platform | Build | Passed | CTest wall time |
+| --- | --- | ---: | ---: |
+| Ubuntu | Debug | 36/36 | 3.59 s |
+| Ubuntu | Release | 36/36 | 2.69 s |
+| Windows | Debug | 36/36 | 7.79 s |
+| Windows | Release | 36/36 | 8.01 s |
+| Total | | 144/144 | |
+
+Includes 8 deterministic pre/post commit kill boundaries, independent-link progress during a live pause and after OS termination, full/empty and counter wrap, stale/duplicate return checks, slow-link isolation, plus 16 producer and 16 consumer child processes with 160,000 checked in-place payloads per scale execution. The fixture pins shared mappings. This result applies to the B9 connection prototype only, not to public N:M discovery, fanout, allocator or crash-safe generation reclamation. B8 remains the current API backend with its shared metadata mutex. The general legacy CI workflow is separate and was not part of this count.
