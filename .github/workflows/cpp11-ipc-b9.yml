@@ -12,7 +12,7 @@ jobs:
   connection:
     name: B9 connection / ${{ matrix.os }} / ${{ matrix.config }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -21,11 +21,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure
-        run: cmake -S cpp11-nm-shm-ipc -B build-b9 -DNMIPC_BUILD_B9=ON -DCMAKE_BUILD_TYPE=${{ matrix.config }}
+        run: cmake -S cpp11-nm-shm-ipc -B build-b9 -DNMIPC_BUILD_B9=ON -DNMIPC_BUILD_AB=ON -DNMIPC_INSTALL_B9=ON -DCMAKE_BUILD_TYPE=${{ matrix.config }}
       - name: Build C++11 connection tests
-        run: cmake --build build-b9 --config ${{ matrix.config }} --parallel 4 --target test_b9_connection test_b9_ownership
-      - name: B9 connection and ownership (3 repetitions per case)
-        run: ctest --test-dir build-b9 -C ${{ matrix.config }} -L "b9_connection|b9_ownership" -V --repeat until-fail:3
+        run: cmake --build build-b9 --config ${{ matrix.config }} --parallel 4 --target test_b9_connection test_b9_ownership test_b9_integration test_commit_failure_b9 test_capacity_options_b9 test_shared_context_b9 test_reserve_growth_b9 test_lazy_segments_b9 test_ab_isolation_b9 test_process_scale_b9 test_process_churn_b9 test_max_endpoints_b9 test_rate_mix_b9 test_multi_topic_b9 benchmark_ipc_b9 test_capacity_options_b7 benchmark_ipc_b7
+      - name: Windows section lifetime
+        if: runner.os == 'Windows'
+        run: cmake --build build-b9 --config ${{ matrix.config }} --target test_handles_lifecycle_b9
+      - name: B9 core and public backend (3 repetitions per case)
+        run: ctest --test-dir build-b9 -C ${{ matrix.config }} -L "b9_connection|b9_ownership|b9_api|b9_integration" -V --repeat until-fail:3
+      - name: B9 sustained multi-topic workload
+        run: ctest --test-dir build-b9 -C ${{ matrix.config }} -L b9_soak -V
+      - name: B8 comparison on same runner
+        run: ctest --test-dir build-b9 -C ${{ matrix.config }} -R "^(context_options_b7|context_benchmark_b7)$" -V
+      - name: Real Linux ENOSPC in private tmpfs
+        if: runner.os == 'Linux'
+        run: sudo unshare --mount --propagation private sh -c 'mount -t tmpfs -o size=8m tmpfs /dev/shm && exec "$1" --real-enospc' sh "$PWD/build-b9/test_commit_failure_b9"
+      - name: Install B9 candidate
+        run: cmake --install build-b9 --config ${{ matrix.config }} --prefix "${{ github.workspace }}/stage-b9"
+      - name: Build external C++11 consumer
+        run: |
+          cmake -S cpp11-nm-shm-ipc/tests/package_consumer -B build-consumer -DCMAKE_BUILD_TYPE=${{ matrix.config }} "-DCMAKE_PREFIX_PATH=${{ github.workspace }}/stage-b9"
+          cmake --build build-consumer --config ${{ matrix.config }} --parallel 4
+          ctest --test-dir build-consumer -C ${{ matrix.config }} -V
       - name: Clean Linux test mappings
         if: always() && runner.os == 'Linux'
-        run: rm -f /dev/shm/shm_ipc_v4_b9_pair_* /dev/shm/shm_ipc_v4_b9_owner_*
+        run: rm -f /dev/shm/shm_ipc_v4_b9_pair_* /dev/shm/shm_ipc_v4_b9_owner_* /dev/shm/shm_ipc_v10b_* /dev/shm/shm_ipc_v9b_*

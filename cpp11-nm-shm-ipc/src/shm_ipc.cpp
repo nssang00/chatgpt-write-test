@@ -53,7 +53,7 @@ uint64_t chunk_stride(uint32_t chunk_size) { return align_up(chunk_size, 64); }
 Layout compute_layout(const ChannelOptions& o) {
   Layout l;
   uint64_t off = align_up(sizeof(ShmHeader), 64);
-#ifdef __linux__
+#if defined(__linux__) && !defined(NMIPC_B9_BACKEND)
   off = align_up(off + sizeof(pthread_mutex_t), 64);
 #endif
   l.chunk_desc_offset = off;
@@ -139,6 +139,7 @@ std::map<std::string, OwnedMasks>& registry_map() {
   return m;
 }
 
+#ifndef NMIPC_B9_BACKEND
 void registry_add(const std::string& channel, bool is_pub, uint32_t slot) {
   std::lock_guard<std::mutex> guard(registry_mutex());
   OwnedMasks& m = registry_map()[channel];
@@ -167,6 +168,7 @@ uint64_t registry_sub_mask(const std::string& channel) {
   return it == registry_map().end() ? 0 : it->second.sub_mask;
 }
 
+#endif // !NMIPC_B9_BACKEND
 } // namespace
 
 #ifdef NMIPC_SHARED_CONTEXT
@@ -345,7 +347,7 @@ struct ChannelImpl {
   ChannelImpl() : hdr(0), bytes(0) {}
 
   bool is_open() const { return hdr != 0; }
-#ifdef __linux__
+#if defined(__linux__) && !defined(NMIPC_B9_BACKEND)
   pthread_mutex_t* shared_mutex() const {
     return reinterpret_cast<pthread_mutex_t*>(bytes + align_up(sizeof(ShmHeader), 64));
   }
@@ -391,6 +393,9 @@ void reset_ring(ChannelImpl* im, uint32_t sub_slot) {
     cells[i].seq.store(i, std::memory_order_relaxed);
     cells[i].chunk_idx.store(kInvalidChunk, std::memory_order_relaxed);
     cells[i].epoch.store(0, std::memory_order_relaxed);
+#ifdef NMIPC_B9_BACKEND
+    cells[i].ticket.store(0, std::memory_order_relaxed);
+#endif
   }
   rm->enqueue_pos.store(0, std::memory_order_release);
   rm->dequeue_pos.store(0, std::memory_order_release);
@@ -466,6 +471,10 @@ bool init_fresh_segment(ChannelImpl* im, const Layout& l,
     d->reader_mask.store(0, std::memory_order_relaxed);
     d->payload_size.store(0, std::memory_order_relaxed);
     d->sequence.store(0, std::memory_order_relaxed);
+#ifdef NMIPC_B9_BACKEND
+    d->publish_order.store(0, std::memory_order_relaxed);
+    for (auto& pin : d->receipt) pin.store(0, std::memory_order_relaxed);
+#endif
   }
   for (uint32_t s = 0; s < kMaxSubscribers; ++s) {
     ::new (static_cast<void*>(im->ring_meta(s))) RingMeta;
@@ -474,7 +483,7 @@ bool init_fresh_segment(ChannelImpl* im, const Layout& l,
     reset_ring(im, s);
   }
 
-#ifdef __linux__
+#if defined(__linux__) && !defined(NMIPC_B9_BACKEND)
   pthread_mutexattr_t attr;
   int rc = pthread_mutexattr_init(&attr);
   if (rc == 0) {
@@ -596,6 +605,13 @@ bool open_channel(ChannelImpl* im, const std::string& name,
       init_lock.unlock();
       return false;
     }
+#if defined(NMIPC_B9_BACKEND) && !defined(_WIN32)
+    // Control pages must have backing before initializing the descriptor and
+    // ticket arrays; sparse ftruncate alone can SIGBUS under tmpfs ENOSPC.
+    if(!im->seg.commit_range(0,l.total_size,&err)) {
+      im->last_error=err;im->seg.close();os::SharedMemory::unlink(shm);return false;
+    }
+#endif
     im->options = requested;
 #ifdef NMIPC_CAPACITY_OPTIONS
     if (im->options.subscriber_queue_limit == 0)
@@ -682,7 +698,12 @@ bool open_channel(ChannelImpl* im, const std::string& name,
 
 void close_channel(ChannelImpl* im) {
   im->metadata_lock.reset();
-#if defined(NMIPC_LAZY_SEGMENTS) && !(defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS))
+#ifdef NMIPC_B9_BACKEND
+  // Existing data paths/close do not wait for a foreign initialization lock.
+  // An attach racing last Windows handle close can fail and retry safely.
+  im->close_data();
+  im->seg.close();
+#elif defined(NMIPC_LAZY_SEGMENTS) && !(defined(_WIN32) && defined(NMIPC_HANDLE_SEGMENTS))
   im->close_data();
   im->seg.close();
 #elif defined(NMIPC_SEGMENTED)
@@ -706,6 +727,9 @@ void close_channel(ChannelImpl* im) {
   im->bytes = 0;
 }
 
+#ifdef NMIPC_B9_BACKEND
+#include "b9_backend.inc"
+#else
 // The metadata lock serializes descriptor and quota updates. The descriptor
 // is authoritative; repair_dirty rebuilds counters after an interrupted update.
 bool free_owned_chunk(ChannelImpl* im, ChunkDesc* d, uint64_t expected) {
@@ -1889,4 +1913,5 @@ Channel::ReclaimReport Subscriber::reclaim_dead_peers() {
                                 : Channel::ReclaimReport();
 }
 
+#endif // NMIPC_B9_BACKEND
 } // namespace shm_ipc

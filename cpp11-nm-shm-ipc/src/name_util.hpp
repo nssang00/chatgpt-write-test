@@ -7,7 +7,9 @@
 namespace shm_ipc {
 namespace detail {
 
-#ifdef NMIPC_CAPACITY_OPTIONS
+#ifdef NMIPC_B9_BACKEND
+#define NMIPC_OBJECT_PREFIX "shm_ipc_v10b_"
+#elif defined(NMIPC_CAPACITY_OPTIONS)
 #define NMIPC_OBJECT_PREFIX "shm_ipc_v9b_"
 #elif defined(NMIPC_RESERVE_SEGMENTS)
 #define NMIPC_OBJECT_PREFIX "shm_ipc_v8b_"

@@ -11,6 +11,10 @@
 #include "os_layer.hpp"
 #include "name_util.hpp"
 #include "fault_hook.hpp"
+#ifdef NMIPC_B9_BACKEND
+#include <chrono>
+#include <thread>
+#endif
 
 #include <cerrno>
 #include <cstdlib>
@@ -220,7 +224,19 @@ bool InitLock::lock(const std::string& channel, std::string* error) {
   }
   // flock is attached to the open file description, so closing another
   // endpoint's cached descriptor cannot release this endpoint's lock.
+#ifdef NMIPC_B9_BACKEND
+  const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+  while (::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
+    if (errno == EWOULDBLOCK || errno == EAGAIN || errno == EINTR) {
+      if(std::chrono::steady_clock::now()>=deadline) {
+        if(error)*error="topic initialization busy (timeout)";
+        reset();return false;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;
+    }
+#else
   while (::flock(fd_, LOCK_EX) != 0) {
+#endif
     if (errno == EINTR) continue;
     if (error) *error = "metadata flock failed: " + errno_string(errno);
     reset();

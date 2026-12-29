@@ -285,7 +285,12 @@ bool InitLock::lock(const std::string& channel, std::string* error) {
     }
     channel_ = channel;
   }
+  #ifdef NMIPC_B9_BACKEND
+  DWORD rc = ::WaitForSingleObject(static_cast<HANDLE>(mutex_), 3000);
+  if(rc==WAIT_TIMEOUT){if(error)*error="topic initialization busy (timeout)";reset();return false;}
+#else
   DWORD rc = ::WaitForSingleObject(static_cast<HANDLE>(mutex_), INFINITE);
+#endif
   if (rc != WAIT_OBJECT_0 && rc != WAIT_ABANDONED) {
     if (error) *error = "WaitForSingleObject(metadata) failed: " + win_error(::GetLastError());
     reset();

@@ -137,3 +137,18 @@ Source commit `c80459b142e2e530aa284de8d8a8e40c3056746b`.
 | Total | | 348/348 | |
 
 Local GCC C++11: all 29 cases passed; all 17 new cases also passed with UBSan. 16:16 and 64:64 full fanout, 16 sends per publisher, exact per-source FIFO and payload checks, 4,096 and 65,536 deliveries respectively per scale test. 10 deterministic ownership fault boundaries; two repair interruptions and dual endpoint death; 20,000 sends with held/slow reader; old-generation held sample retained while a distinct pool communicates. No shared topic mutex in this experimental module. It is not the public backend: pre-created mappings and OS-confirmed child exits are provided by the test harness, and automatic discovery, independent registration, actual generation lifetime/backing management, B8 aggregate FIFO/loan semantics, and public API integration remain. The separate legacy CI workflow is excluded from these counts.
+
+## B9 stages 3–6: integrated v10b candidate
+
+Implemented opt-in `nmipc_b9` public API backend, per-slot recovery leases,
+generation-tagged receipt/ticket commit, lazy per-publisher B8 data storage
+and explicit package install. The production A/B8 targets remain unchanged.
+Integrated queues use bounded atomic subscriber ticket slots with per-link
+receipts instead of physical SPSC/return rings (prototype tests retained).
+See README for the bounded-resource and initialization-lock limitations.
+
+Added mixed schemas and 8B–1MiB full-payload checks (4/16 applications),
+typed multi-topic endpoints, exact commit/partial fanout, paused registration/
+allocation/publish/receive/return/retire/recovery boundaries, automatic
+recovery, real ENOSPC request and old regression workloads. Final cross-
+platform qualification will be recorded from Actions logs.

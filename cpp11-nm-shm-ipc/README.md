@@ -677,3 +677,85 @@ death, replacement-generation retention, and real 16:16 / 64:64 independent
 process fanout (4,096 / 65,536 deliveries, all payloads checked). The lossless
 scale test uses a test-only four-message burst barrier; it is not a
 throughput benchmark. Run with `ctest -L b9_ownership`.
+
+### B9 integrated candidate (stages 3–6, v10b)
+
+The opt-in target `nmipc_b9` uses the existing C++11 public typed and raw
+APIs and B8's per-publisher reserved/lazily committed Data SHM, read-only
+subscriber mapping and process-local read cache. It has a distinct wire
+version and OS namespace (`v10b`); B8 remains unchanged and B8/B9 cannot
+communicate on the same topic. Do not link both backends in one process.
+
+The integrated design uses the stage-2 atomic receipt ownership approach,
+with a deliberate refinement: a bounded subscriber ticket mailbox (MPSC
+atomic slots, not a physical SPSC ring per link) preserves the existing
+aggregate subscriber FIFO depth without an extra cross-process credit
+transaction. Per-publisher/subscriber receipts are independently tagged
+with subscriber generation. An atomic ticket CAS commits the delivery;
+taking transitions Queued→Held before clearing the ticket. Returning
+clears Held atomically, so a separate return ring is not needed. Stage 1/2
+SPSC targets are retained as reference/regression tests. Publisher order
+is maintained with a publication sequence watermark; no total order is
+promised across concurrent publishers.
+
+The publisher alone changes the phase of its own chunks. A recovery
+participant may do so only after acquiring that exact publisher slot's
+kernel lease. Subscriber generations are ended under their exclusive
+kernel lease; a stale generation can never release a new sample.
+A committed and held sample survives publisher death and exact slot
+reuse, while an abandoned uncommitted receipt is collected. A generation
+never wraps its 24-bit slot epoch; exhausted slots fail closed. Normal
+borrow/publish/dequeue/release do not use the B8 topic-wide metadata
+mutex or crash journal. Lifecycle slots use nonblocking per-slot OS
+leases, current slot state and atomic transitions. Ordinary borrows
+periodically sweep dead peers and retry on exhaustion. Topic creation
+and attachment retain an init lock with a 3-second interprocess timeout;
+local cache and registry mutexes remain process-local. A live paused
+endpoint is not reclaimed. Closing a topic while any peer remains is
+unsupported; same-user trusted processes and thread-affine endpoints only.
+
+Capacity tradeoffs: same B8 fixed publisher quota and aggregate
+subscriber queue depth, with lazy backing. When more than one subscriber
+is active and publisher quota exceeds one, a per-link quota of publisher
+capacity minus one protects a spare chunk against a single stalled
+reader. This changes delivery behavior at that boundary. Several
+slow readers holding disjoint samples, a lone reader that fills the
+pool before another joins, or application-held loans may still exhaust
+a publisher's bounded pool. Publish/loan fails promptly or a subscriber
+delivery is dropped; other publishers' pools are unaffected. Absolute
+no-impact progress for every link under arbitrary retained samples would
+require larger reserved headroom/quotas or a different delivery contract.
+No arbitrary memory corruption, OS/hardware failure, or real-time bound
+is claimed. The existing typed API remains a single type per topic;
+the raw API supports multiple message forms/sizes within the topic's
+configured maximum. Applications must define and validate a type tag.
+
+Build, optionally install as the existing package API (explicit opt-in):
+
+```sh
+cmake -S . -B build-b9 -DNMIPC_BUILD_B9=ON -DNMIPC_INSTALL_B9=ON
+cmake --build build-b9 --config Release --target nmipc_b9
+cmake --install build-b9 --config Release --prefix ./install-b9
+```
+
+Use `target_link_libraries(app PRIVATE nmipc_b9)` in-tree or
+`find_package(nmipc 1 CONFIG REQUIRED)` and `nmipc::ipc` when installed.
+Use separate install prefixes for B8 and B9.
+
+Multiple topic types: create independent typed publishers/subscribers
+with one named topic per stable schema. For mixed schemas on one topic,
+use `shm_ipc::Publisher::borrow_sized(n)`, `payload_raw(index)`,
+`publish(index,n)` and `Subscriber::dequeue`, `payload_size(index)`,
+`payload_raw(index)`, `release(index)`. Include a type/version field in
+the payload. The integration test sends 8, 64, 256, 1024, 4096, 65536,
+262144 and 1048576 bytes from each of 4 and 16 independent applications
+(each has a publisher and subscriber). It checks type, length, per-source
+sequence and every payload byte. The separate typed test exercises 8B
+Status, 64B Command and 4KiB Blob endpoints in the same application.
+
+Run the `b9_integration`, `b9_api`, `b9_soak`, `b9_connection` and
+`b9_ownership` CTest labels after building their targets. Actions runs
+Linux/Windows Debug/Release, repeats short tests, tests 64:64 live churn,
+32 apps / 16 topics / 1000 rounds, Linux private tmpfs ENOSPC, compares
+B8 benchmarks on the same runner and tests the installed C++11 package.
+This is an experimental integration candidate, not a production guarantee.

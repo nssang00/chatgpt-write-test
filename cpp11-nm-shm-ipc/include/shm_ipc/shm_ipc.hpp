@@ -65,7 +65,9 @@ static const uint32_t kInitInitializing = 1;
 static const uint32_t kInitReady = 2;
 
 static const uint32_t kMagic = 0x53484D49u;  // 'SHMI'
-#ifdef NMIPC_CAPACITY_OPTIONS
+#ifdef NMIPC_B9_BACKEND
+static const uint32_t kVersion = 10u;
+#elif defined(NMIPC_CAPACITY_OPTIONS)
 static const uint32_t kVersion = 9u;
 #elif defined(NMIPC_RESERVE_SEGMENTS)
 static const uint32_t kVersion = 8u;
@@ -170,6 +172,11 @@ struct alignas(8) ChunkDesc {
   std::atomic<uint64_t> reader_mask; // bit i = subscriber slot i still holds chunk
   std::atomic<uint32_t> payload_size;
   std::atomic<uint32_t> sequence;
+#ifdef NMIPC_B9_BACKEND
+  // Per-link generation-tagged receipt; tickets commit queued deliveries.
+  std::atomic<uint64_t> receipt[kMaxSubscribers];
+  std::atomic<uint64_t> publish_order;
+#endif
 };
 
 // Per-subscriber bounded ring with sequence-number commit markers.
@@ -187,6 +194,9 @@ struct alignas(16) RingCell {
   std::atomic<uint64_t> seq;
   std::atomic<uint32_t> chunk_idx;
   std::atomic<uint32_t> epoch; // subscriber generation tag; stale entries are discarded
+#ifdef NMIPC_B9_BACKEND
+  std::atomic<uint64_t> ticket; // epoch:32 | (chunk index+1):32; zero = empty
+#endif
 };
 
 namespace detail {
