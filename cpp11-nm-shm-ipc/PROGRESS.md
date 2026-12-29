@@ -76,5 +76,18 @@
   vs 44/45 (B8); all returned to baseline. Local A regression 23/23 passed.
 - Linux P99 RTT us 16B/4KiB/64KiB B5 3.996/3.565/4.016,
   B8 4.206/4.216/3.205. No claim of consistent latency improvement.
-- Windows multi-topic, regression, 29 fault cases and benchmark steps
-  successful; sustained/installed consumer final result pending.
+- Windows job 162264044912: 99/99 executions (20 multi-topic,
+  45 context/functional, 29 fault, 2 benchmarks, 2 mixed/soak,
+  1 installed consumer). All successful. Combined 196/196.
+- Windows 1000 rounds: 4,095,288 exact survivor deliveries, 237,637 ms.
+  96 section lifetimes returned to initial handle count; no data files.
+- Windows 16-subscriber + one-publisher process: handles 1191 -> 167
+  (same baseline 51); added handles 1140 -> 116 (-89.8%).
+  Other repeats 1185 -> 161 with baseline 45. Unique views 16 -> 1.
+- Windows P99 RTT us B5 163.7/165.5/160.5, B8 164.4/164.8/164.4.
+- B8 installed external C++11 consumer passes GCC and MSVC; B5/B8
+  mixed processes in same topic passed on both OSes.
+- Limitations: 1000-round sustained trial is not a 24-hour soak; fixed
+  physical FIFO metadata and high-water payload commitment unchanged;
+  live-but-hung peer holding topic metadata lock not solved; actual
+  Windows system-wide commit exhaustion not exercised. No merge to main.
