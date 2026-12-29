@@ -65,3 +65,16 @@
   64-app and 100-round cases passed; no changes to SHM wire layout.
 - B8 installs the B7 candidate separately, adds explicit diagnostics and
   mixed-version+1000-round trials. No production merge or deployed change.
+
+## B8 qualification checkpoint (code de64061a8b5c0326b95600bad08dc514e2a7c2cc)
+- Actions 52453206080 Linux job 162264044486: 97/97 executions
+  (20 multi-topic, 42 context/functional, 29 fault, 1 ENOSPC,
+  2 benchmarks, 2 mixed/soak, 1 installed consumer). All successful.
+- Linux 1000 rounds, 32 apps/16 topics: 4,095,288 exact survivor deliveries,
+  58,515 ms; both 64-app/32-topic 256:256 variants passed.
+- Linux read mapping count 16 -> 1; open/mapped FD counts 44/60 (B5)
+  vs 44/45 (B8); all returned to baseline. Local A regression 23/23 passed.
+- Linux P99 RTT us 16B/4KiB/64KiB B5 3.996/3.565/4.016,
+  B8 4.206/4.216/3.205. No claim of consistent latency improvement.
+- Windows multi-topic, regression, 29 fault cases and benchmark steps
+  successful; sustained/installed consumer final result pending.
