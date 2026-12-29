@@ -226,6 +226,8 @@ class Channel {
     uint64_t total_published;
     // Diagnostic only: payload segments initialized for this topic and
     // payload mappings held by the endpoint providing this snapshot.
+    // B7+: shared process-local topic read cache plus this endpoint writer;
+    // do not sum snapshots from multiple endpoints in the same topic.
     uint32_t data_segments;
     uint32_t local_data_mappings;
     // Windows section handles, including unmapped pins; zero on POSIX.
