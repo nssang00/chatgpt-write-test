@@ -1,6 +1,7 @@
 // NativeScanner.cs — ScannerCore.dll (core/scanner_api.h) P/Invoke 바인딩
 //  * 모든 문자열은 UTF-8, char* 를 돌려받는 함수는 ds_free_buffer 로 해제한다.
 //  * 진행률은 100ms 스로틀(DispatcherTimer)로 폴링하고, 결과 JSON 은 재가공하지 않고 그대로 JS 에 전달한다.
+using System.IO;
 using System.Runtime.InteropServices;
 
 namespace DiskScope.Interop;
