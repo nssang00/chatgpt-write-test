@@ -61,6 +61,7 @@ int main() {
   CHECK(stats != nullptr);
   CHECK_CONTAINS(stats, "\"finalized\":false");
   CHECK_CONTAINS(stats, "\"state\":0");
+  CHECK_CONTAINS(stats, "\"issues\":0");
   ds_free_buffer(stats);
 
   // 4) 스캔 완료 전 결과 조회 → not_ready
@@ -87,7 +88,6 @@ int main() {
   char* issues = ds_get_scan_issues(h, 0, 10);
   CHECK_CONTAINS(issues, "not_ready");
   ds_free_buffer(issues);
-  CHECK_CONTAINS(stats, "\"issues\":0");
   DsSearchQuery qMax{};
   qMax.maxMtimeMs = 1767225600000ull;
   char* maxRes = ds_search(h, &qMax);
