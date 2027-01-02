@@ -27,7 +27,12 @@
 - [x] `downloads/DiskScope-src.zip` 갱신(node_modules 제외, `DiskScope/` 프리픽스, testzip OK).
 
 ### 검증 대기 / Windows 실기 미검증 (Linux 제작 환경 한계)
-- [ ] **GitHub Actions `windows-latest`** — v3 커밋/푸시 후 결과로 갱신(아래 "CI" 절).
+- [x] **GitHub Actions `windows-latest` 실행 #53256775037 (success, 2027-01-02 05:54:19Z→05:56:05Z, 전체 약 1분 46초 / 잡 1분 43초)** — 커밋 `29e580e`:
+  - C++ MSVC Release 빌드 성공(`ScannerCore.dll` 174,592 B), `ctest` 2/2 통과: `flat_tree_unit` **165/165** · `c_api_smoke_windows` **24/24**.
+  - `dotnet restore` 12 s · `dotnet build (Release, x64)` 9 s, **0 Error(s)** — v3 C#(`NativeScanner` 신규 P/Invoke·`SnapshotStore`·`DuplicateFinder`·`MainWindow` 신규 명령·`ShellActions.WriteTextFile`) 포함 컴파일 성공.
+  - `run.bat build` 클린 트리 검증 성공: `[TIMING] npm ci 9,116 ms` · `esbuild 320 ms`(내부 `esbuild total 221.2 ms`, app.js 98.7 ms) · `cmake configure 32 ms`(실패 후 폴백) `cmake configure (fallback) 2,132 ms` · `cmake build 11,129 ms` · `dotnet build 1,720 ms` · **`run.bat build total 29,152 ms`**.
+  - 산출물 검증·아티팩트 업로드 성공(`DiskScope.exe` 153,088 B, `web/app.js` 431,434 B, 필수 9파일).
+  - 참고: 최초 v3 실행 #53256664463은 Windows 전용 스모크 테스트의 해제 후 접근(use-after-free) 1건으로 실패 → 테스트만 수정(`29e580e`) 후 통과.
 - [ ] Windows 10/11에서 WPF + WebView2(`diskscope.local`) 렌더링·입력·`confirm` 대화상자·휴지통 실이동.
 - [ ] Windows 실기에서 v3 네이티브 경로: `SnapshotStore` 파일 저장/목록/삭제, `DuplicateFinder` 실제 파일 부분 해시(이번에 C# 컴파일만 CI에서 확인), `getScanIssues`/`getAgeHistogram`, `SaveFileDialog` 내보내기, Win32 폴백의 스파스 할당 `GetCompressedFileSizeW`·클라우드 속성 비트, `$MFT` 경로의 클라우드 스텁 플래그.
 - [ ] `ScannerCore.dll` 실제 대용량 `$MFT` 스캔에서 `ds_get_age_histogram`/`ds_get_scan_issues` 응답 시간.

@@ -287,20 +287,24 @@ ds_free_buffer(p) / ds_get_last_error(h)
 | JS↔C# 브리지 경로(모의) | `window.chrome.webview` 를 흉내낸 가짜 호스트가 `postMessage` 명령(`init/scanStart/search/getAppDataMap/getTreemapSlice/…`)에 응답 → JS 네이티브 브리지 코드 전체 실행 | 콘솔 오류 0, 전 기능 동작 |
 | DLL 없음 폴백 | 가짜 호스트가 `init → {mode:"demo", native:false}` 응답 | JS 가 mock 백엔드로 자동 전환, 스캔·검색·선택 정상 |
 
-### Windows에서 빌드·확인해야 하는 것 (미검증)
-- `ScannerCore.dll` MSVC Release 빌드 및 실제 NTFS 볼륨 `$MFT` 스캔 (관리자/비관리자 폴백 모두).
+### GitHub Actions `windows-latest`에서 확인된 것 (#53256775037 success)
+- C++ MSVC Release 빌드(`ScannerCore.dll` 174,592 B) 및 `ctest` 2/2: `flat_tree_unit` 165/165 · `c_api_smoke_windows` 24/24.
+- `dotnet build` 0 Error — v3 C#(`NativeScanner` P/Invoke 확장, `SnapshotStore`, `DuplicateFinder`, `MainWindow` 신규 브리지 명령, `ShellActions.WriteTextFile`) 포함 컴파일.
+- `run.bat build` 클린 트리 검증: `npm ci` 9,116 ms, esbuild 320 ms, cmake build 11,129 ms, dotnet build 1,720 ms, `run.bat build total 29,152 ms`, 산출물 9파일 검증·아티팩트 업로드 성공.
+
+### Windows 실기에서 아직 확인해야 하는 것 (미검증)
+- 실제 NTFS 볼륨 `$MFT`/Win32 폴백 스캔과 v3 코어 기능(`ds_get_age_histogram`, `ds_get_scan_issues`, `maxMtimeMs` 검색, 클라우드/스파스 플래그)의 실데이터 동작.
 - WPF + WebView2 호스트 실행, `diskscope.local` 가상 호스트 매핑, 실제 메시지 브리지 왕복.
 - `AppDataMapper` 의 레지스트리·UWP `PackageManager`·PE 매칭.
-- 탐색기 열기(`/select,`), 클립보드, 휴지통 이동(실제 파일), CSV 저장 대화상자, UAC 관리자 재실행.
-- Win32 폴백 스캐너와 `usn_watcher` 는 Windows 헤더 전용 코드라 컴파일 검증만 가능한 상태(미컴파일).
-- `run.bat` 은 Windows `cmd.exe` 에서 실제 실행해 보지 않았습니다(CRLF·라벨/변수 정적 검사만 수행).
+- 탐색기 열기(`/select,`), 클립보드, 휴지통 이동(실제 파일), `SaveFileDialog` 내보내기, UAC 관리자 재실행.
+- Windows 실기 `SnapshotStore` 파일 저장/목록/삭제 및 `DuplicateFinder` 실제 파일 부분 해시.
 
 ---
 
 ## 6. 알려진 제한 / 참고
 - `$MFT` 스캐너는 무명 기본 `$DATA` 스트림만 크기로 셉니다(명명된 스트림·`$ATTRIBUTE_LIST` 확장 레코드 미반영).
 - 압축(NTFS 압축)·희소 파일은 `allocSize`(할당 크기)를 그대로 표시합니다.
-- Win32 폴백의 `allocSize` 는 클러스터 크기 올림 근사입니다 (`$MFT` 경로는 정확한 allocated size).
+- Win32 폴백의 `allocSize` 는 기본적으로 클러스터 크기 올림 근사이며, 스파스/압축 파일만 `GetCompressedFileSizeW` 로 실제 할당을 조회합니다 (`$MFT` 경로는 정확한 allocated size).
 - AppData 매핑은 현재 사용자(실행 계정)의 `%LOCALAPPDATA%`/`%APPDATA%` 기준이며, 시스템 드라이브가 아닌 볼륨을 스캔하면 빈 맵을 돌려줍니다.
 - `usn_watcher` 는 API 만 제공하며 UI 실시간 갱신에는 아직 연결되어 있지 않습니다.
 - v3 중복 탐지는 2단계(부분 해시: 앞 64KB+뒤 64KB)로 빠르게 걸러내며, 전체 파일 해시는 하지 않습니다(같은 크기·앞뒤 64KB가 같은 극히 드문 파일은 오탐 가능).
