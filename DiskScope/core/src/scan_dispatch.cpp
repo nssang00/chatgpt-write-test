@@ -62,7 +62,7 @@ ScanResult RunVolumeScan(ScanContext& ctx, const std::string& volume, uint32_t f
     res.totalBytes = total.QuadPart;
     res.freeBytes = freeAvail.QuadPart;
   }
-  UINT spc = 0, bps = 0, npc = 0, tpc = 0;
+  DWORD spc = 0, bps = 0, npc = 0, tpc = 0;
   if (GetDiskFreeSpaceW(rootPlain.c_str(), &spc, &bps, &npc, &tpc) && spc > 0 && bps > 0) {
     res.clusterSize = static_cast<uint64_t>(spc) * bps;
   }

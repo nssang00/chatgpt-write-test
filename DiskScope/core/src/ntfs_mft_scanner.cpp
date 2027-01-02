@@ -200,7 +200,8 @@ class MftReader {
     if (recSize < 0x30 || std::memcmp(rec, "FILE", 4) != 0) return false;
     const uint16_t usaOffset = RdU16(rec + 4);
     const uint16_t usaCount = RdU16(rec + 6);
-    if (usaCount == 0 || usaOffset + usaCount * 2 > recSize) return false;
+    if (usaCount == 0 || static_cast<uint32_t>(usaOffset) + static_cast<uint32_t>(usaCount) * 2 > recSize)
+      return false;
     const uint16_t usn = RdU16(rec + usaOffset);
     for (uint16_t i = 1; i < usaCount; ++i) {
       const size_t off = static_cast<size_t>(i) * sectorSize - 2;
@@ -247,7 +248,8 @@ RecKind ParseMftRecord(uint8_t* rec, uint32_t recSize, uint32_t sectorSize, Pars
   if (recSize < 0x38 || std::memcmp(rec, "FILE", 4) != 0) return RecKind::kInvalid;
   const uint16_t usaOffset = RdU16(rec + 4);
   const uint16_t usaCount = RdU16(rec + 6);
-  if (usaCount == 0 || usaOffset + usaCount * 2 > recSize) return RecKind::kInvalid;
+  if (usaCount == 0 || static_cast<uint32_t>(usaOffset) + static_cast<uint32_t>(usaCount) * 2 > recSize)
+    return RecKind::kInvalid;
   const uint16_t usn = RdU16(rec + usaOffset);
   for (uint16_t i = 1; i < usaCount; ++i) {
     const size_t off = static_cast<size_t>(i) * sectorSize - 2;
@@ -278,7 +280,7 @@ RecKind ParseMftRecord(uint8_t* rec, uint32_t recSize, uint32_t sectorSize, Pars
     if (type == kAttrStandardInformation && !nonResident) {
       const uint32_t vlen = RdU32(a + 16);
       const uint16_t voff = RdU16(a + 20);
-      if (vlen >= 32 && voff + 32 <= len) {
+      if (vlen >= 32 && static_cast<uint32_t>(voff) + 32 <= len) {
         out.lastWrite = RdU64(a + voff + 8);  // 수정 시각
       }
     } else if (type == kAttrFileName && !nonResident) {
@@ -387,7 +389,7 @@ uint64_t CountUsnActiveRecords(void* volumeHandle) {
     }
     USN next = 0;
     std::memcpy(&next, buf.data(), sizeof(next));
-    if (next == med.StartFileReferenceNumber) break;
+    if (next == static_cast<USN>(med.StartFileReferenceNumber)) break;
     med.StartFileReferenceNumber = next;
   }
   return count;

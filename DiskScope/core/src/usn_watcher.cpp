@@ -83,7 +83,7 @@ bool UsnWatcher::Poll(std::vector<UsnEvent>& out) {
   READ_USN_JOURNAL_DATA_V0 rj{};
   rj.StartUsn = impl_->nextUsn;
   rj.ReasonMask = USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME |
-                  USN_REASON_RENAME_NEW_NAME | USN_REASON_DATA_EXTEND | USN_REASON_DATA_TRUNCATE |
+                  USN_REASON_RENAME_NEW_NAME | USN_REASON_DATA_EXTEND | USN_REASON_DATA_TRUNCATION |
                   USN_REASON_DATA_OVERWRITE | USN_REASON_CLOSE;
   rj.ReturnOnlyOnClose = FALSE;
   rj.Timeout = 0;
@@ -114,7 +114,8 @@ bool UsnWatcher::Poll(std::vector<UsnEvent>& out) {
       ev.usn = r->Usn;
       ev.reason = r->Reason;
       ev.attributes = r->FileAttributes;
-      if (r->FileNameLength > 0 && r->FileNameOffset + r->FileNameLength <= r->RecordLength) {
+      if (r->FileNameLength > 0 &&
+          static_cast<DWORD>(r->FileNameOffset) + r->FileNameLength <= r->RecordLength) {
         ev.name = WideToUtf8(reinterpret_cast<const wchar_t*>(p + r->FileNameOffset),
                              static_cast<int>(r->FileNameLength / sizeof(wchar_t)));
       }
