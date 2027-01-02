@@ -1,6 +1,6 @@
 # DiskScope — PROGRESS.md
 
-최신 갱신: 2027-01-02 (KST) — **v4 WizTree형 상하 분할 UI 개편(라이트/다크 테마, 제자리 펼침 트리) 구현·로컬 검증 완료, Windows CI 대기/기록.**
+최신 갱신: 2027-01-02 (KST) — **v4 WizTree형 상하 분할 UI 개편 구현·로컬 검증·Windows CI 그린**.
 
 ## 현재 상태 (체크포인트)
 
@@ -22,7 +22,12 @@
 - [x] 새 스크린샷: `downloads/diskscope-v4-light.png`, `downloads/diskscope-v4-dark.png` (1440×900, DPR 2 — 계층 펼침·바구니 2개·선택 행 포함).
 
 ### 검증 대기 / Windows 실기 미검증 (Linux 제작 환경 한계)
-- [ ] **GitHub Actions `windows-latest` v4 실행** — 코드 푸시 후 결과(실행 ID/URL, 전체 시간, `run.bat build [TIMING]`)를 이 문서와 README에 기록할 예정.
+- [x] **GitHub Actions `windows-latest` 실행 #53270605232 (success, 2027-01-02 08:11:57Z→08:13:45Z, 전체 약 1분 48초 / 잡 1분 43초)** — 커밋 `274896c`:
+  - C++ MSVC Release 빌드 성공(`ScannerCore.dll` 174,592 B), `ctest` 2/2 통과: `flat_tree_unit` **165/165** (`결과: 통과 165, 실패 0`) · `c_api_smoke_windows` **24/24** (`passed=24 failed=0`).
+  - `dotnet restore` 4.05 s · `dotnet build (Release, x64)` 9 s, **0 Error(s)** / 2 Warning(s)(기존 `MainWindow.xaml.cs` 미대기 호출 경고) — C# 변경 없음.
+  - `run.bat build` 클린 트리 검증 성공: `[TIMING] npm ci 8,374 ms` · `esbuild 281 ms`(내부 `esbuild total 212.4 ms`: app.js 92.2, treemap.js 8.1, sunburst.js 6.5, css 8, html 1.1) · `cmake configure 4 ms`(실패 후 폴백) `cmake configure (fallback) 2,245 ms` · `cmake build 12,006 ms` · `dotnet build 1,734 ms` · **`run.bat build total 29,616 ms`**.
+  - 산출물 검증·아티팩트 업로드 성공(`DiskScope.exe` 153,088 B, `web/app.js` 440,773 B, `web/styles.css` 28,004 B, `web/index.html` 1,149 B, `web/treemap.js` 12,677 B, `web/sunburst.js` 12,202 B, `appdata_rules.json` 15,643 B; 아티팩트 7,546,938 B, ID 18454622889).
+  - 실행 URL: https://github.com/nssang00/chatgpt-write-test/actions/runs/53270605232
 - [ ] Windows 10/11에서 WPF + WebView2(`diskscope.local`) 렌더링·글꼴·입력·`confirm` 대화상자·휴지통 실이동.
 - [ ] Windows 실기에서 v3/v4 네이티브 경로: `getChildren(parent)` 트리 펼침의 대용량 폴더 응답성, `SnapshotStore` 파일 저장/목록/삭제, `DuplicateFinder` 실제 파일 부분 해시, `getScanIssues`/`getAgeHistogram`, `SaveFileDialog` 내보내기, Win32 폴백 스파스/클라우드 속성.
 - [ ] `ScannerCore.dll` 실제 대용량 `$MFT` 스캔에서 `ds_get_age_histogram`/`ds_get_scan_issues` 응답 시간.
