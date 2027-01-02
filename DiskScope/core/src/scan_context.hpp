@@ -6,6 +6,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "flat_tree.hpp"
 
@@ -34,6 +35,13 @@ struct ScanContext {
   }
 };
 
+// 읽기 실패/권한 거부 등으로 건너뜬 항목 (QDirStat 식 상세 목록)
+struct ScanIssue {
+  std::string path;
+  std::string error;  // "access_denied" | "path_not_found" | "sharing_violation" | "io_error"
+  int32_t code = 0;   // Win32 오류 코드 (예: 5 = ERROR_ACCESS_DENIED)
+};
+
 struct ScanResult {
   bool ok = false;
   bool cancelled = false;
@@ -47,6 +55,8 @@ struct ScanResult {
   uint64_t clusterSize = 0;
   uint64_t elapsedMs = 0;
   uint64_t usnActiveRecords = 0;  // DS_SCAN_FLAG_USN_PREPASS 사전 집계 결과 (참고용)
+  std::vector<ScanIssue> issues;  // 건너뛴 폴더 목록 (최대 200개 저장)
+  uint64_t issueTotal = 0;        // 전체 건너뛴 수 (목록 상한과 무관)
 };
 
 // 볼륨 전체를 스캔한다. 반환 전에 ctx.tree 는 Finalize 되지 않는다 (세션에서 수행).

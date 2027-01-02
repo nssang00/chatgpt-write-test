@@ -493,6 +493,11 @@ void FlatTree::Search(const SearchQuery& q, SearchResult& out) const {
     }
     if (candidate && n.logicalSize < q.minSize) candidate = false;
     if (candidate && q.maxSize != 0 && n.logicalSize > q.maxSize) candidate = false;
+    if (candidate && q.maxMtimeMs != 0) {
+      // 수정 시각이 미상(0)이거나 기준보다 최근이면 제외
+      const uint64_t ms = n.lastWriteTime == 0 ? 0 : FiletimeToUnixMs(n.lastWriteTime);
+      if (ms == 0 || ms > q.maxMtimeMs) candidate = false;
+    }
     if (candidate) out.hits.push_back(idx);
 
     for (NodeIdx c = n.firstChild; c != kInvalidNode; c = nodes_[c].nextSibling) {
@@ -555,6 +560,61 @@ NodeIdx FlatTree::ResolvePath(std::string_view path) const {
     if (cur == kInvalidNode) return kInvalidNode;
   }
   return first ? kInvalidNode : cur;
+}
+
+uint64_t FlatTree::FiletimeToUnixMs(uint64_t filetime) {
+  constexpr uint64_t kEpoch = 116444736000000000ull;  // 1970-01-01 (100ns)
+  if (filetime < kEpoch) return 0;
+  return (filetime - kEpoch) / 10000ull;
+}
+
+uint64_t FlatTree::UnixMsToFiletime(uint64_t unixMs) {
+  constexpr uint64_t kEpoch = 116444736000000000ull;
+  return unixMs * 10000ull + kEpoch;
+}
+
+std::vector<AgeBucket> FlatTree::AgeHistogram(NodeIdx scope, uint64_t nowMs,
+                                              const uint32_t* boundsDays, size_t boundCount) const {
+  std::vector<AgeBucket> out;
+  out.assign(boundCount + 1, AgeBucket{});
+  for (size_t i = 0; i < boundCount; ++i) out[i].maxDays = boundsDays ? boundsDays[i] : 0;
+  out[boundCount].maxDays = 0;  // 마지막 구간 = 상한 없음
+  if (nodes_.empty()) return out;
+  NodeIdx root = (scope != kInvalidNode && scope < nodes_.size()) ? scope : 0;
+
+  std::vector<NodeIdx> stack;
+  stack.reserve(256);
+  stack.push_back(root);
+  while (!stack.empty()) {
+    const NodeIdx idx = stack.back();
+    stack.pop_back();
+    const FlatNode& n = nodes_[idx];
+    if (n.flags & kFlagDirectory) {
+      for (NodeIdx c = n.firstChild; c != kInvalidNode; c = nodes_[c].nextSibling) stack.push_back(c);
+      continue;
+    }
+    if (n.flags & kFlagHardlinkDuplicate) continue;
+    uint64_t ageDays = 0;
+    if (n.lastWriteTime != 0) {
+      const uint64_t ms = FiletimeToUnixMs(n.lastWriteTime);
+      if (ms != 0 && nowMs > ms) ageDays = (nowMs - ms) / 86400000ull;
+    }
+    size_t bucket = boundCount;
+    for (size_t i = 0; i < boundCount; ++i) {
+      if (boundsDays[i] != 0 && ageDays < boundsDays[i]) {
+        bucket = i;
+        break;
+      }
+    }
+    out[bucket].count += 1;
+    out[bucket].logical += n.logicalSize;
+    out[bucket].alloc += n.allocSize;
+  }
+  return out;
+}
+
+void FlatTree::AddNodeFlags(NodeIdx node, uint16_t addFlags) {
+  if (node < nodes_.size()) nodes_[node].flags |= addFlags;
 }
 
 void FlatTree::TagSubtree(NodeIdx node, uint32_t categoryMask) {

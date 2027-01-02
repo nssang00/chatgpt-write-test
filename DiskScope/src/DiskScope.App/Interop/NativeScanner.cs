@@ -29,6 +29,11 @@ public sealed class NativeScanner : IDisposable
     public const uint DS_SEARCH_INCLUDE_SCOPE = 0x0008;
     public const uint DS_SEARCH_INCLUDE_PATH = 0x0010;
 
+    // v3 노드 플래그 (scanner_api.h DS_FLAG_*)
+    public const uint DS_FLAG_SPARSE = 0x0100;
+    public const uint DS_FLAG_CLOUD_RECALL = 0x0200;
+    public const uint DS_FLAG_OFFLINE = 0x0400;
+
     [StructLayout(LayoutKind.Sequential)]
     public struct DsScanOptions
     {
@@ -64,6 +69,7 @@ public sealed class NativeScanner : IDisposable
         public uint Offset;
         public ulong MinSize;
         public ulong MaxSize;
+        public ulong MaxMtimeMs;
     }
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ds_create")]
@@ -113,6 +119,12 @@ public sealed class NativeScanner : IDisposable
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ds_get_extension_stats")]
     private static extern IntPtr ds_get_extension_stats(IntPtr h, uint topN);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ds_get_age_histogram")]
+    private static extern IntPtr ds_get_age_histogram(IntPtr h, uint scope, ulong nowMs);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ds_get_scan_issues")]
+    private static extern IntPtr ds_get_scan_issues(IntPtr h, uint offset, uint limit);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ds_tag_category_by_names")]
     private static extern int ds_tag_category_by_names(IntPtr h, [MarshalAs(UnmanagedType.LPUTF8Str)] string basePathUtf8, IntPtr namesArray, uint count, uint category);
@@ -239,8 +251,13 @@ public sealed class NativeScanner : IDisposable
 
     public string GetExtensionStatsJson(uint topN) => TakeJson(ds_get_extension_stats(_handle, topN));
 
+    public string GetAgeHistogramJson(uint scope, ulong nowMs) => TakeJson(ds_get_age_histogram(_handle, scope, nowMs));
+
+    public string GetScanIssuesJson(uint offset, uint limit) => TakeJson(ds_get_scan_issues(_handle, offset, limit));
+
     public string SearchJson(string? substring, string? extension, uint categoryMask, uint scope, uint flags,
-                             uint sortMode, uint maxResults, uint offset, ulong minSize, ulong maxSize)
+                             uint sortMode, uint maxResults, uint offset, ulong minSize, ulong maxSize,
+                             ulong maxMtimeMs = 0)
     {
         IntPtr pSub = IntPtr.Zero, pExt = IntPtr.Zero;
         try
@@ -259,7 +276,8 @@ public sealed class NativeScanner : IDisposable
                 MaxResults = maxResults,
                 Offset = offset,
                 MinSize = minSize,
-                MaxSize = maxSize
+                MaxSize = maxSize,
+                MaxMtimeMs = maxMtimeMs
             };
             return TakeJson(ds_search(_handle, ref q));
         }

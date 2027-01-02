@@ -18,10 +18,22 @@
 - esbuild 단일 바이너리로 JSX/TS 없이도 React 번들 + CSS 번들 + 모듈 2개가 **약 0.2초**에 끝나 `run.bat build` 단계에 부담이 없고, Go 바이너리라 Windows CI에서 별도 툴체인 없이 동작한다.
 - 산출물을 Git에 커밋하므로 Node가 없는 PC/오프라인에서도 `web/`이 바로 뜬다. Node가 있으면 `run.bat build`가 `npm ci`(최초 1회) → `node web-src/build.mjs`로 재빌드한다.
 
+## 1.1 v3 차별화 기능 (7종)
+
+| # | 기능 | 위치 | 요약 |
+|---|---|---|---|
+| 1 | **스냅샷 저장·비교(Diff)** | `web-src/src/snapshotDiff.js`, `components/TabExtras.jsx(DiffExtras)`, `src/DiskScope.App/Services/SnapshotStore.cs`, `web/mock_data.js` | 현재 스캔 상위 항목(폴더 100MB+·파일 10MB+)을 경량 JSON 스냅샷으로 저장. 기준 스냅샷과 경로 기준 비교 → `증가/감소/신규/삭제됨`, `+12.4 GB`/`-3.1 GB` 델타, 증가 큰 순 정렬. 네이티브는 `%LocalAppData%\DiskScope\snapshots\{id}.json`(브리지: `listSnapshots/saveSnapshot/loadSnapshot/deleteSnapshot`), 데모는 `localStorage` + 기본 샘플 스냅샷(`sample-2026-12-02`). |
+| 2 | **오래된 파일 탭 + 삭제 안전도** | `web-src/src/safetyHints.js`, `App.jsx(old 탭)`, `core` 검색 `maxMtimeMs`·`ds_get_age_histogram`, `components/TabExtras.jsx(OldExtras)` | `30/90/180/365일+` 미수정 파일 크기순 + 7구간 연령대 분포 막대(`ds_get_age_histogram` — C++ `FlatTree::AgeHistogram`). 삭제 안전도 `안전/주의/보호/사용자 데이터` 배지 + 선택 항목 설명 카드(pagefile/hiberfil/swapfile/WinSxS/SoftwareDistribution/Installer/$Recycle.Bin/CrashDumps/Temp/WSL·Docker vhdx/Windows.old/AppData 캐시 규칙 등). |
+| 3 | **고급 검색 문법** | `web-src/src/searchQuery.js`, `web-src/test/searchQuery.test.mjs`, `App.jsx` | 공백 구분 Everything식 필터: `>500MB` `>1GB` `<10MB`, `*.iso` 글로브, `ext:zip`, `age:180d`/`age:1y`, `-Windows` `-path:ProgramData` `-ext:tmp`, 일반 문자열 AND. 순수 파서/매처를 Node 단위 테스트로 검증, 백엔드 `search`(minSize/maxSize/extension/maxMtime) 사전 가지치기 + JS 후필터. |
+| 4 | **초고속 중복 파일 탐지** | `web-src/src/App.jsx(dup 탭)`, `components/TabExtras.jsx(DupExtras)`, `src/DiskScope.App/Services/DuplicateFinder.cs`, `web/mock_data.js` | 동일 크기(기본 1MB+, 10/100MB 필터) 파일 그룹화 → 앞 64KB+뒤 64KB SHA-256 부분 해시(네이티브는 실제 파일 I/O 병렬, C++ 검색 후보 경로 사용) → 중복 그룹·회수 가능 용량(데모 6그룹·10.84 GB). 그룹별 **원본 1개 남기고 나머지 일괄 바구니 담기** + 개별 사본 담기. |
+| 5 | **논리 vs 할당 크기 토글 + 클라우드 표시** | `core/include/flat_tree.hpp`(`kFlagCloudRecall`/`kFlagOffline`), `ntfs_mft_scanner.cpp`, `win32_fallback_scanner.cpp`(스파스/압축 실제 할당 `GetCompressedFileSizeW`), `scanner_api.h`(`DS_FLAG_*`), `TopBar.jsx`, `App.jsx` | 상단 `논리/할당` 토글 시 목록·정렬·%·차트(선버스트/트리맵 슬라이스 변환)·요약 배지·바구니·Diff 가 일관되게 전환. `☁ 클라우드`(온라인 전용 스텁, 할당 0) / `스파스` / `하드링크 중복` 배지. |
+| 6 | **읽기 실패 배너·모달** | `core/src/win32_fallback_scanner.cpp`(스캔 중 건너뛴 폴더 기록), `scan_context.hpp(ScanIssue)`, `scanner_api.h(ds_get_scan_issues)`, `components/IssuesModal.jsx`, `TopBar.jsx` | 권한 오류 등으로 건너뛴 폴더 수를 `ds_get_scan_issues`(최대 200개 저장+전체 수)로 집계 → 상단 `⚠ 읽기 실패 N개 · 상세 보기` → 모달 목록 + 비관리자면 `관리자로 다시 재스캔` 버튼. |
+| 7 | **결과 내보내기 (CSV/JSON)** | `web-src/src/exportRows.js`, `TopBar.jsx`(내보내기 메뉴), `MainWindow.xaml.cs(saveExport)`, `ShellActions.cs(WriteTextFile)`, `mock_data.js(saveExport)` | 현재 보이는 목록을 CSV(UTF-8 BOM, CRLF) 또는 JSON으로 저장. 네이티브는 저장 대화상자(`SaveFileDialog`), 데모는 Blob 다운로드. |
+
 ## 2. UX 설계 (Baobab + DaisyDisk 하이브리드)
 - **기본 뷰**: Baobab식 미니멀 4컬럼 테이블 — `폴더/이름`(차트와 1:1 컬러 점 + AppData 신뢰도/고아 배지) · `%`(막대+수치) · `크기` · `파일 수`. TanStack Table(정렬·헤더) + TanStack Virtual(가상 스크롤) 사용.
 - **우측 차트**: 기본 **Sunburst**(d3 `partition()`), 토글로 **Treemap**(d3 `treemap()`/Squarified). 레이아웃은 d3-hierarchy, 그리기는 고속 Canvas 2D. 양방향 연동(호버/선택 하이라이트, 더블클릭 줌인, 중앙 원 클릭 상위 이동).
-- **탭**: `폴더 트리`(기본) · `큰 파일` · `앱(AppData)` · `확장자` + 즉시 검색(이름/경로) + 브레드크럼.
+- **탭**: `폴더 트리`(기본) · `큰 파일` · `오래된 파일` · `중복` · `스냅샷` · `앱(AppData)` · `확장자` + 즉시 검색(이름/경로, v3 고급 문법) + 브레드크럼.
 - **키보드(ncdu 스타일)**: `↑/↓` 이동, `Enter`/`→` 하위 진입(또는 그룹 펼치기·확장자 강조), `←`/`Backspace` 상위 이동, `d`/`Space` 삭제 바구니 담기/빼기, `Ctrl+F` 검색, `F5` 재스캔, `Esc` 해제/상위.
 - **하단 DaisyDisk 바구니**: 담은 항목의 `N개 항목 · X.XX GB 확보 예정`·안전도 배지 확인, 칩별 개별 제외, `비우기`, `휴지통으로 이동`(확인 대화상자 → `moveToRecycleBin` 브리지 → 데모는 즉시 갱신, 네이티브는 자동 재스캔).
 - **브리지 계약 유지**: `window.chrome.webview.postMessage({id, cmd, payload})` / `{id, ok, data}` / `scanProgress` 이벤트, `getChildren·search·getTreemapSlice·getExtensionStats·getAppDataMap·getNodePath·moveToRecycleBin·restartAsAdmin` 등 기존 C# `MainWindow.xaml.cs` 명령을 그대로 사용. `ScannerCore.dll`이 없거나 브라우저 단독 실행이면 `mock_data.js` 데모 백엔드로 자동 전환.
@@ -59,6 +71,7 @@ ctest --test-dir core/build -C Release --output-on-failure
 - 앱은 `asInvoker`로 실행되며 관리자 권한 없이 Win32 폴백 스캔, 관리자면 `$MFT` 고속 경로. 휴지통 이동은 `Microsoft.VisualBasic.FileIO` 복구 가능 삭제.
 - **저장소/권한 주의**: `nssang00/chatgpt-write-test`의 GitHub App 연결에는 `workflows` 권한이 없어 `.github/workflows/diskscope-windows.yml`을 수정·푸시할 수 없다. 워크플로는 그대로 두고 `DiskScope/**` 소스와 `run.bat` 안에서 esbuild·타이밍이 동작하도록 설계했다. 워크플로가 확인하는 필수 산출물(`DiskScope.exe`, `DiskScope.dll`, `ScannerCore.dll`, `assets/appdata_rules.json`, `web/index.html`, `web/app.js`, `web/treemap.js`, `web/sunburst.js`, `web/styles.css`)은 항상 존재해야 한다.
 - `web-src/node_modules/`는 `.gitignore`로 제외(커밋·zip 제외). `web-src/package-lock.json`은 커밋한다.
+- `src/DiskScope.App/Services/SnapshotStore.cs`(스냅샷 저장소), `Services/DuplicateFinder.cs`(2단계 해시 중복 탐지)는 v3에서 추가됐다. 중복 후보 검색(`SearchCandidatesJson`)은 UI 스레드에서, 실제 해싱은 `Task.Run` 병렬로 수행한다.
 
 ## 5. 주요 파일
 ```
@@ -75,9 +88,14 @@ DiskScope/
 │     ├─ main.jsx / App.jsx        # 상태·데이터 로딩·키보드·바구니 오케스트레이션
 │     ├─ bridge.js                 # WebView2 postMessage 브리지 + 데모 폴백
 │     ├─ format.js                 # 팔레트/포맷/안전도 (차트·목록 공용)
+│     ├─ searchQuery.js            # v3 고급 검색 파서/매처 (순수, node --test)
+│     ├─ snapshotDiff.js           # v3 스냅샷 빌드·Diff (순수)
+│     ├─ safetyHints.js            # v3 삭제 안전도 규칙·설명 (순수)
+│     ├─ exportRows.js             # v3 CSV(UTF-8 BOM)/JSON 변환 (순수)
 │     ├─ sunburst.js / treemap.js  # d3-hierarchy 레이아웃 + Canvas 2D 렌더러
 │     ├─ perf.js                   # 로딩 단계 Performance mark
 │     ├─ styles.css                # 모던 다크 데스크톱 톤
-│     └─ components/               # TopBar, ListPanel(TanStack), ChartPanel/ChartCanvas, BasketBar, ScanOverlay, ToastHost
+│     └─ components/               # TopBar, ListPanel(TanStack), ChartPanel/ChartCanvas, BasketBar, ScanOverlay, ToastHost, TabExtras(Old/Diff/Dup), IssuesModal
+│  └─ test/                        # v3 Node 단위 테스트 (node --test)
 └─ web/                            # esbuild 산출물 (커밋됨) + mock_data.js(데모 백엔드)
 ```

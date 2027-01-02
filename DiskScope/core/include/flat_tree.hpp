@@ -34,7 +34,13 @@ enum NodeFlags : uint16_t {
   kFlagResident = 1u << 6,      // NTFS 상주(resident) $DATA
   kFlagCompressed = 1u << 7,
   kFlagSparse = 1u << 8,
+  kFlagCloudRecall = 1u << 9,   // OneDrive 등 온라인 전용 스텁 (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS/OPEN)
+  kFlagOffline = 1u << 10,      // 오프라인 속성 (FILE_ATTRIBUTE_OFFLINE)
 };
+
+// 노드 플래그의 JSON 노출용 비트 (scanner_api.h 의 DS_FLAG_* 와 동일 값)
+inline constexpr uint16_t kExposedCloudRecall = kFlagCloudRecall;
+inline constexpr uint16_t kExposedOffline = kFlagOffline;
 
 // ---------------------------------------------------------------------------
 // 노드 분류 비트 (스마트 필터 칩이 그대로 사용)
@@ -107,6 +113,7 @@ struct SearchQuery {
   uint32_t categoryMask = 0;   // 0 = 전체 허용. 아니면 (node.category & mask) != 0
   uint64_t minSize = 0;        // logicalSize 하한
   uint64_t maxSize = 0;        // 0 = 상한 없음
+  uint64_t maxMtimeMs = 0;     // 0 = 제한 없음. 아니면 이 시각(ms) 이전에 수정된 항목만 (mtime 미상=0 은 제외)
   NodeIdx scope = kInvalidNode;  // kInvalidNode = 전체 트리(루트부터)
   uint32_t flags = kSearchIncludeFiles | kSearchIncludeDirs;
   uint32_t sortMode = kSortSizeDesc;
@@ -124,6 +131,14 @@ struct TopSlice {
   uint64_t restLogical = 0;    // 나머지 항목의 논리 크기 합
   uint64_t restAlloc = 0;
   uint32_t restCount = 0;
+};
+
+// 연령대 분포 한 구간 (마지막 구간은 상한 없음)
+struct AgeBucket {
+  uint32_t maxDays = 0;   // 이 일수 미만이 이 구간에 들어간다 (0 = 상한 없음)
+  uint64_t count = 0;
+  uint64_t logical = 0;
+  uint64_t alloc = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -168,15 +183,26 @@ class FlatTree {
   // ---- 검색 ----
   void Search(const SearchQuery& q, SearchResult& out) const;
 
+  // ---- 연령대 분포 (파일 수정 시각 기준, scope 서브트리의 파일만) ----
+  // boundsDays: 오름차순 경계 일수 (예: 30, 90, 180, 365, 730, 1825). 마지막 버킷은 무제한.
+  // 반환 벡터 크기 = boundCount + 1.
+  std::vector<AgeBucket> AgeHistogram(NodeIdx scope, uint64_t nowMs, const uint32_t* boundsDays,
+                                      size_t boundCount) const;
+
   // ---- 경로/태그 ----
   NodeIdx FindChildByName(NodeIdx parent, std::string_view name) const;  // ASCII 대소문자 무시
   NodeIdx ResolvePath(std::string_view path) const;  // "C:\Users\..." 또는 "C:/Users/..."
   void TagSubtree(NodeIdx node, uint32_t categoryMask);
   size_t TagCount() const { return tagCount_; }
+  // 노드 플래그 비트 추가 (예: 읽기 실패 표시). Finalize 전후 모두 허용.
+  void AddNodeFlags(NodeIdx node, uint16_t addFlags);
 
   // 마지막 분류 결과 (테스트용)
   static uint32_t ClassifyChild(uint32_t parentCategory, std::string_view name, bool isDir,
                                 uint32_t depth);
+  // FILETIME(100ns, 1601) ↔ unix ms 변환 (mtime 미상/범위 밖은 0)
+  static uint64_t FiletimeToUnixMs(uint64_t filetime);
+  static uint64_t UnixMsToFiletime(uint64_t unixMs);
 
  private:
   uint32_t FindOrAddExtension(std::string_view extLower);

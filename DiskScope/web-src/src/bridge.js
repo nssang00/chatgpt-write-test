@@ -57,6 +57,15 @@ export function createNativeBridge() {
     moveToRecycleBin: (paths) => call('moveToRecycleBin', { paths }),
     exportCsv: (rows) => call('exportCsv', { rows }),
     restartAsAdmin: () => call('restartAsAdmin'),
+    // v3 기능
+    getScanIssues: (offset, limit) => call('getScanIssues', { offset, limit }),
+    getAgeHistogram: (scope, nowMs) => call('getAgeHistogram', { scope, nowMs }),
+    listSnapshots: () => call('listSnapshots'),
+    saveSnapshot: (snapshot) => call('saveSnapshot', { snapshot }),
+    loadSnapshot: (id) => call('loadSnapshot', { id }),
+    deleteSnapshot: (id) => call('deleteSnapshot', { id }),
+    findDuplicates: (minSize) => call('findDuplicates', { minSize }),
+    saveExport: (format, fileName, content) => call('saveExport', { format, fileName, content }),
   };
 }
 

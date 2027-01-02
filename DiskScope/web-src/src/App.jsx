@@ -5,12 +5,57 @@ import ChartPanel from './components/ChartPanel.jsx';
 import BasketBar from './components/BasketBar.jsx';
 import ScanOverlay from './components/ScanOverlay.jsx';
 import ToastHost from './components/ToastHost.jsx';
+import IssuesModal from './components/IssuesModal.jsx';
+import { OldExtras, DiffExtras, DupExtras } from './components/TabExtras.jsx';
 import { selectBackend } from './bridge.js';
 import { perfMark } from './perf.js';
 import {
   CAT, GB, MB, combineSafety, colorForNode, extColor, formatBytes, formatCount,
   formatPct, formatSeconds, nodeKey, SAFETY_INFO, modeLabel,
 } from './format.js';
+import {
+  parseSearchQuery, matchesQuery, toBackendHints, describeQuery,
+} from './searchQuery.js';
+import { diffSnapshots, buildSnapshot, formatDelta, snapshotMeta } from './snapshotDiff.js';
+import { getSafetyHint, toBasketSafety, DS_FLAG } from './safetyHints.js';
+import { buildExportRows, rowsToCsv, rowsToJson, exportFileName } from './exportRows.js';
+
+/* ────────────────────────────────────────────────────────────────
+ * 공용 도우미
+ * ──────────────────────────────────────────────────────────────── */
+function activeSize(obj, mode) {
+  if (!obj) return 0;
+  if (mode === 'alloc') return Number(obj.alloc != null ? obj.alloc : (obj.size != null ? obj.size : obj.logical)) || 0;
+  return Number(obj.logical != null ? obj.logical : (obj.size != null ? obj.size : obj.alloc)) || 0;
+}
+
+function dirOf(path) {
+  return String(path || '').replace(/\\[^\\]*$/, '');
+}
+
+function ageText(mtime, now) {
+  if (!mtime) return '—';
+  const d = Math.max(0, Math.floor((now - mtime) / 86400000));
+  if (d < 365) return d + '일 전';
+  const y = Math.floor(d / 365);
+  const m = Math.floor((d % 365) / 30);
+  return y + '년' + (m > 0 ? ' ' + m + '개월' : '') + ' 전';
+}
+
+function oldDaysLabel(days) {
+  if (days === 365) return '1년';
+  if (days === 180) return '180일';
+  if (days === 90) return '90일';
+  return days + '일';
+}
+
+/** 차트 슬라이스를 선택한 크기 기준(논리/할당)으로 변환 */
+function mapSliceMode(node, mode) {
+  if (!node || mode !== 'alloc') return node;
+  const out = { ...node, size: node.alloc != null ? node.alloc : node.size };
+  if (node.children) out.children = node.children.map((c) => mapSliceMode(c, mode));
+  return out;
+}
 
 /* ────────────────────────────────────────────────────────────────
  * 행 정렬 도우미 (manualSorting — TanStack Table 의 정렬 상태를 받아
@@ -22,11 +67,15 @@ function compareRows(a, b, s) {
   if (s.id === 'name') {
     va = String(a.name || '').toLowerCase();
     vb = String(b.name || '').toLowerCase();
-    if (va === vb) return 0;
+    if (va === vb) return a.i - b.i;
     return va < vb ? -dir : dir;
   }
-  va = s.id === 'pct' ? (a.pct || 0) : s.id === 'size' ? (a.size || 0) : (a.files || 0);
-  vb = s.id === 'pct' ? (b.pct || 0) : s.id === 'size' ? (b.size || 0) : (b.files || 0);
+  va = s.id === 'pct' ? (a.pct || 0)
+    : s.id === 'size' ? (a.kind === 'diff' ? (a.deltaVal || 0) : a.kind === 'dupgroup' ? (a.wastedVal || 0) : (a.size || 0))
+      : (a.files || 0);
+  vb = s.id === 'pct' ? (b.pct || 0)
+    : s.id === 'size' ? (b.kind === 'diff' ? (b.deltaVal || 0) : b.kind === 'dupgroup' ? (b.wastedVal || 0) : (b.size || 0))
+      : (b.files || 0);
   if (va === vb) {
     const an = String(a.name || ''), bn = String(b.name || '');
     return an < bn ? -1 : an > bn ? 1 : 0;
@@ -36,7 +85,7 @@ function compareRows(a, b, s) {
 
 function applySorting(raw, sorting, tab) {
   const s = sorting && sorting.length ? sorting[0] : null;
-  if (tab === 'appdata') {
+  if (tab === 'appdata' || tab === 'dup') {
     const top = raw.slice();
     if (s) top.sort((a, b) => compareRows(a, b, s));
     const out = [];
@@ -90,6 +139,7 @@ export default function App() {
   const [extStats, setExtStats] = useState([]);
   const [appdata, setAppdata] = useState({ groups: [] });
 
+  const [sizeMode, setSizeMode] = useState('logical');
   const [rawRows, setRawRows] = useState([]);
   const [listInfo, setListInfo] = useState(null);
   const [listLoading, setListLoading] = useState(false);
@@ -108,6 +158,22 @@ export default function App() {
   const [focusIndex, setFocusIndex] = useState(0);
   const [toasts, setToasts] = useState([]);
   const [dataRev, setDataRev] = useState(0);
+
+  // v3 기능 상태
+  const [oldDays, setOldDays] = useState(90);
+  const [ageHist, setAgeHist] = useState(null);
+  const [issues, setIssues] = useState({ total: 0, items: [] });
+  const [issuesOpen, setIssuesOpen] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [snapshots, setSnapshots] = useState([]);
+  const [diffBaseId, setDiffBaseId] = useState('');
+  const [diffBase, setDiffBase] = useState(null);
+  const [currentSnap, setCurrentSnap] = useState(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [snapBusy, setSnapBusy] = useState(false);
+  const [dupMinSize, setDupMinSize] = useState(MB);
+  const [dupData, setDupData] = useState(null);
+  const [dupLoading, setDupLoading] = useState(false);
 
   // refs (이벤트/비동기 핸들러에서 최신 값 참조)
   const backendRef = useRef(null);
@@ -128,6 +194,13 @@ export default function App() {
   const listTokenRef = useRef(0);
   const listKeyRef = useRef('');
   const bootedRef = useRef(false);
+  const tabRef = useRef(tab);
+  const sizeModeRef = useRef(sizeMode);
+  const oldDaysRef = useRef(oldDays);
+  const statsRef = useRef(stats);
+  const currentSnapCacheRef = useRef({ rev: -1, snap: null });
+
+  const parsedSearch = useMemo(() => parseSearchQuery(query), [query]);
 
   const rawRowsMemo = useMemo(() => applySorting(rawRows, sorting, tab), [rawRows, sorting, tab]);
   const rows = rawRowsMemo;
@@ -140,11 +213,26 @@ export default function App() {
   modeRef.current = mode;
   volumeRef.current = volume;
   zoomNodeRef.current = zoomNode;
+  tabRef.current = tab;
+  sizeModeRef.current = sizeMode;
+  oldDaysRef.current = oldDays;
+  statsRef.current = stats;
 
-  const basketEntries = useMemo(() => Array.from(basket.values()), [basket]);
+  const activeTotal = stats ? activeSize(stats, sizeMode) : 0;
+  const slice = view === 'sunburst' ? slices.sunburst : slices.treemap;
+  const viewSlice = useMemo(() => mapSliceMode(slice, sizeMode), [slice, sizeMode]);
+  const viewExtStats = useMemo(() => extStats.map((it) => ({
+    ...it, size: sizeMode === 'alloc' ? (it.alloc || 0) : (it.size || 0),
+  })), [extStats, sizeMode]);
+  if (viewSlice) sliceSizeRef.current = viewSlice.size || 0;
+
+  const basketEntries = useMemo(() => Array.from(basket.values()).map((e) => ({ ...e, size: activeSize(e, sizeMode) })), [basket, sizeMode]);
   const basketKeys = useMemo(() => new Set(basket.keys()), [basket]);
   const basketTotal = useMemo(() => basketEntries.reduce((s, e) => s + (e.size || 0), 0), [basketEntries]);
-  const slice = view === 'sunburst' ? slices.sunburst : slices.treemap;
+
+  const diffData = useMemo(() => (
+    diffBase && currentSnap ? diffSnapshots(currentSnap, diffBase, { mode: sizeMode }) : null
+  ), [diffBase, currentSnap, sizeMode]);
 
   /* ── 토스트 ── */
   const showToast = useCallback((msg, kind, ms) => {
@@ -239,6 +327,8 @@ export default function App() {
     setSearch(''); setQuery(''); setExpandedGroups(new Set());
     setBasket(new Map()); setSelectedKey(null); setHoverKey(null); setHighlightExt(null);
     setTab('tree'); setSorting([{ id: 'size', desc: true }]);
+    setDiffBase(null); setDiffBaseId(''); setCurrentSnap(null); currentSnapCacheRef.current = { rev: -1, snap: null };
+    setIssues({ total: 0, items: [] }); setIssuesOpen(false);
     perfMark('ds:scan-start');
     try {
       await backend.scanStart(vol);
@@ -278,6 +368,7 @@ export default function App() {
     setPath([{ i: 0, name: statsRes.volume || volumeRef.current }]);
     setExpandedGroups(new Set());
     setSelectedKey(null); setHoverKey(null); setFocusIndex(0);
+    currentSnapCacheRef.current = { rev: -1, snap: null };
     setDataRev((r) => r + 1);
     perfMark('ds:data-ready');
   }, [loadSlices, showToast]);
@@ -320,73 +411,349 @@ export default function App() {
     return () => clearTimeout(t);
   }, [search]);
 
-  /* ── 목록 로드 (탭/폴더/검색/스크롤 범위/데이터 변경 시) ── */
+  /* ── 읽기 실패 목록 (스캔 완료 후) ── */
+  useEffect(() => {
+    const backend = backendRef.current;
+    if (!stats || !backend) return undefined;
+    if (typeof backend.getScanIssues !== 'function') return undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await backend.getScanIssues(0, 200);
+        if (cancelled) return;
+        setIssues(res && res.items ? { total: res.total || res.items.length, items: res.items } : { total: 0, items: [] });
+      } catch (e) { /* noop */ }
+    })();
+    return () => { cancelled = true; };
+  }, [dataRev, stats]);
+
+  /* ── 연령대 분포 (오래된 파일 탭) ── */
+  useEffect(() => {
+    const backend = backendRef.current;
+    if (!stats || !backend || tab !== 'old' || typeof backend.getAgeHistogram !== 'function') return undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        const h = await backend.getAgeHistogram(0, Date.now());
+        if (!cancelled) setAgeHist(h);
+      } catch (e) { /* noop */ }
+    })();
+    return () => { cancelled = true; };
+  }, [tab, dataRev, stats, zoomNode]);
+
+  /* ── 중복 탐지 (중복 탭) ── */
+  useEffect(() => {
+    const backend = backendRef.current;
+    if (!stats || !backend || tab !== 'dup' || typeof backend.findDuplicates !== 'function') return undefined;
+    let cancelled = false;
+    setDupLoading(true);
+    (async () => {
+      try {
+        const res = await backend.findDuplicates(dupMinSize);
+        if (cancelled) return;
+        setDupData(res || { groups: [], groupCount: 0, totalWasted: 0 });
+      } catch (e) {
+        if (cancelled) return;
+        setDupData({ groups: [], groupCount: 0, totalWasted: 0 });
+        showToast('중복 탐지 실패: ' + e.message, 'err');
+      } finally {
+        if (!cancelled) setDupLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [tab, dupMinSize, dataRev, stats, showToast]);
+
+  /* ── 스냅샷: 현재 스캔에서 경량 스냅샷 추출 ── */
+  const captureCurrentSnapshot = useCallback(async (backend, st, rev) => {
+    if (currentSnapCacheRef.current && currentSnapCacheRef.current.rev === rev && currentSnapCacheRef.current.snap) {
+      return currentSnapCacheRef.current.snap;
+    }
+    const baseQ = { substring: '', extension: '', categoryMask: 0, scope: 0xFFFFFFFF, sortMode: 0, offset: 0, maxSize: 0, maxMtime: 0 };
+    const [dirsRes, filesRes] = await Promise.all([
+      backend.search({ ...baseQ, flags: 2 | 16, maxResults: 250, minSize: 100 * MB }),
+      backend.search({ ...baseQ, flags: 1 | 16, maxResults: 250, minSize: 10 * MB }),
+    ]);
+    const entries = [];
+    for (const n of ((filesRes && filesRes.items) || [])) entries.push({ path: n.path, name: n.name, dir: !!n.dir, size: n.size, alloc: n.alloc, mtime: n.mtime });
+    for (const n of ((dirsRes && dirsRes.items) || [])) entries.push({ path: n.path, name: n.name, dir: !!n.dir, size: n.size, alloc: n.alloc, mtime: n.mtime });
+    const snap = buildSnapshot({
+      id: 'current', name: '현재', volume: st.volume || volumeRef.current, takenAt: Date.now(),
+      totalLogical: st.logical, totalAlloc: st.alloc, files: st.files, dirs: st.dirs, entries,
+    });
+    currentSnapCacheRef.current = { rev, snap };
+    return snap;
+  }, []);
+
+  const refreshSnapshots = useCallback(async (preferId) => {
+    const backend = backendRef.current;
+    if (!backend || typeof backend.listSnapshots !== 'function') return [];
+    try {
+      const list = await backend.listSnapshots();
+      const items = (list && list.items) || [];
+      setSnapshots(items);
+      setDiffBaseId((prev) => {
+        const want = preferId || prev;
+        if (want && items.some((s) => s.id === want)) return want;
+        return items.length ? items[0].id : '';
+      });
+      return items;
+    } catch (e) {
+      showToast('스냅샷 목록을 불러오지 못했습니다: ' + e.message, 'err');
+      return [];
+    }
+  }, [showToast]);
+
+  /* ── 스냅샷: 탭 진입/데이터 변경 시 목록 새로고침 ── */
+  useEffect(() => {
+    if (tab !== 'diff' || !stats) return undefined;
+    let cancelled = false;
+    (async () => {
+      const items = await refreshSnapshots();
+      if (cancelled) return;
+      if (!items.length) { setDiffBase(null); setCurrentSnap(null); }
+    })();
+    return () => { cancelled = true; };
+  }, [tab, dataRev, stats, refreshSnapshots]);
+
+  /* ── 스냅샷: 기준 불러오기 + 현재 스냅샷 추출 + Diff ── */
+  useEffect(() => {
+    if (tab !== 'diff' || !stats || !diffBaseId) return undefined;
+    const backend = backendRef.current;
+    if (!backend) return undefined;
+    let cancelled = false;
+    (async () => {
+      setDiffLoading(true);
+      try {
+        const [base, cur] = await Promise.all([
+          backend.loadSnapshot(diffBaseId),
+          captureCurrentSnapshot(backend, stats, dataRev),
+        ]);
+        if (cancelled) return;
+        setDiffBase(base || null);
+        setCurrentSnap(cur || null);
+      } catch (e) {
+        if (!cancelled) showToast('스냅샷 비교 실패: ' + e.message, 'err');
+      } finally {
+        if (!cancelled) setDiffLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [tab, diffBaseId, dataRev, stats, captureCurrentSnapshot, showToast]);
+
+  /* ── 스냅샷 저장/삭제 ── */
+  const onSnapshotSave = useCallback(async () => {
+    const backend = backendRef.current;
+    const st = statsRef.current;
+    if (!backend || !st || snapBusy) return;
+    setSnapBusy(true);
+    try {
+      const cur = await captureCurrentSnapshot(backend, st, dataRev);
+      const now = new Date();
+      const p = (x) => String(x).padStart(2, '0');
+      const stamp = now.getFullYear() + '-' + p(now.getMonth() + 1) + '-' + p(now.getDate()) + ' ' + p(now.getHours()) + ':' + p(now.getMinutes());
+      const id = 'snap-' + now.getTime();
+      const rec = { ...cur, id, name: (st.volume || volumeRef.current) + ' · ' + stamp, takenAt: Date.now(), sample: false };
+      const res = await backend.saveSnapshot(rec);
+      if (res && res.ok) {
+        showToast('스냅샷을 저장했습니다 (' + formatCount(rec.entries.length) + '개 항목)', 'ok');
+        await refreshSnapshots(id);
+        setDiffBaseId(id);
+      } else {
+        showToast('스냅샷을 저장하지 못했습니다', 'err');
+      }
+    } catch (e) {
+      showToast('스냅샷 저장 실패: ' + e.message, 'err');
+    } finally {
+      setSnapBusy(false);
+    }
+  }, [snapBusy, dataRev, captureCurrentSnapshot, refreshSnapshots, showToast]);
+
+  const onSnapshotDelete = useCallback(async () => {
+    const backend = backendRef.current;
+    const base = snapshots.find((s) => s.id === diffBaseId);
+    if (!backend || !base || base.sample) return;
+    if (!window.confirm('스냅샷 "' + (base.name || base.id) + '"을(를) 삭제할까요?')) return;
+    try {
+      const res = await backend.deleteSnapshot(base.id);
+      if (res && res.ok) {
+        showToast('스냅샷을 삭제했습니다.', 'ok');
+        setDiffBase(null); setCurrentSnap(null); setDiffBaseId('');
+        await refreshSnapshots();
+      } else {
+        showToast('스냅샷을 삭제하지 못했습니다.', 'err');
+      }
+    } catch (e) { showToast('스냅샷 삭제 실패: ' + e.message, 'err'); }
+  }, [diffBaseId, snapshots, refreshSnapshots, showToast]);
+
+  /* ── 목록 로드 (탭/폴더/검색/크기 기준/데이터 변경 시) ── */
   useEffect(() => {
     if (!stats || !backendRef.current) return undefined;
     const backend = backendRef.current;
     const token = ++listTokenRef.current;
     let cancelled = false;
-    const key = [tab, zoomNode, query, searchPath, dataRev].join('|');
+    const key = [tab, zoomNode, query, searchPath, dataRev, sizeMode, oldDays].join('|');
     const resetFocus = listKeyRef.current !== key;
     if (resetFocus) { listKeyRef.current = key; setFocusIndex(0); setSelectedKey(null); }
+
+    const nowMs = Date.now();
+    const parsed = parsedSearch;
+    const total = activeSize(stats, sizeMode);
+    const chips = describeQuery(parsed);
+
+    const mkNodeRow = (n, extra) => {
+      const p = n.path || '';
+      const hint = getSafetyHint({ path: p, name: n.name, dir: !!n.dir, flags: n.flags || 0, cat: n.cat || 0 });
+      const act = activeSize(n, sizeMode);
+      return {
+        key: nodeKey(n.i), kind: 'node', node: n, name: n.name, title: n.path || n.name,
+        sub: (extra && extra.sub) || '', path: p,
+        size: act, logicalSize: n.size || 0, allocSize: n.alloc || 0,
+        files: n.dir ? n.files : null, pct: total > 0 ? (act / total) * 100 : 0,
+        dir: !!n.dir, color: colorForNode(n), cat: n.cat || 0, mtime: n.mtime || 0,
+        hint,
+        cloud: ((n.flags || 0) & DS_FLAG.CLOUD_RECALL) !== 0,
+        sparse: ((n.flags || 0) & DS_FLAG.SPARSE) !== 0,
+        hardlinkDup: ((n.flags || 0) & DS_FLAG.HARDLINK_DUPLICATE) !== 0,
+        filesText: (extra && extra.filesText) || null,
+        ageDays: extra && extra.ageDays != null ? extra.ageDays : null,
+      };
+    };
 
     (async () => {
       setListLoading(true);
       try {
-        const total = stats.logical || 0;
         let newRows = [];
         let info = null;
         const q = query.trim();
 
         if (tab === 'tree') {
           if (q) {
+            const hints = toBackendHints(parsed, nowMs);
             const flags = 1 | 2 | (searchPath ? 4 : 0) | 16;
             const res = await backend.search({
-              substring: q, extension: '', categoryMask: 0, scope: 0xFFFFFFFF,
-              flags, sortMode: 0, maxResults: 500, offset: 0, minSize: 0, maxSize: 0,
+              substring: hints.substring, extension: hints.extension, categoryMask: 0, scope: 0xFFFFFFFF,
+              flags, sortMode: 0, maxResults: 1000, offset: 0,
+              minSize: hints.minSize, maxSize: hints.maxSize, maxMtime: hints.maxMtimeMs,
             });
-            const items = (res && res.items) || [];
-            newRows = items.map((n) => ({
-              key: nodeKey(n.i), kind: 'node', node: n, name: n.name, title: n.path || n.name,
-              sub: searchPath ? '' : '',
-              size: n.size || 0, files: n.dir ? n.files : null,
-              pct: total > 0 ? ((n.size || 0) / total) * 100 : 0,
-              dir: !!n.dir, color: colorForNode(n),
-            }));
-            info = (<><b>{formatCount((res && res.total) || items.length)}</b>개 결과 · "{q}" {searchPath ? '(경로)' : '(이름)'} · {formatCount(items.length)}개 표시</>);
+            const items = ((res && res.items) || []).filter((n) => matchesQuery(n, parsed, { searchPath, nowMs }));
+            newRows = items.map((n) => mkNodeRow(n, { sub: searchPath ? '' : dirOf(n.path) }));
+            info = (<><b>{formatCount(items.length)}</b>개 결과 {parsed.advanced && chips.map((c) => <span className="qchip" key={c}>{c}</span>)} · {searchPath ? '경로' : '이름'} 검색</>);
           } else {
             const res = await backend.getChildren(zoomNode, 0, 3000, 0);
             const items = (res && res.items) || [];
-            const folderTotal = sliceSizeRef.current || (zoomNode === 0 ? total : 0);
-            newRows = items.map((n) => ({
-              key: nodeKey(n.i), kind: 'node', node: n, name: n.name, title: n.name,
-              size: n.size || 0, files: n.dir ? n.files : null,
-              pct: folderTotal > 0 ? ((n.size || 0) / folderTotal) * 100 : 0,
-              dir: !!n.dir, color: colorForNode(n),
-            }));
+            const folderTotal = zoomNode === 0 ? total : (sliceSizeRef.current || total);
+            const parentPath = pathRef.current.map((s) => s.name).join('\\');
+            newRows = items.map((n) => {
+              const act = activeSize(n, sizeMode);
+              const fullPath = n.path || (parentPath ? parentPath + '\\' + n.name : n.name);
+              const hint = getSafetyHint({ path: fullPath, name: n.name, dir: !!n.dir, flags: n.flags || 0, cat: n.cat || 0 });
+              return {
+                key: nodeKey(n.i), kind: 'node', node: n, name: n.name, title: fullPath,
+                sub: '', path: fullPath,
+                size: act, logicalSize: n.size || 0, allocSize: n.alloc || 0,
+                files: n.dir ? n.files : null, pct: folderTotal > 0 ? (act / folderTotal) * 100 : 0,
+                dir: !!n.dir, color: colorForNode(n), cat: n.cat || 0, mtime: n.mtime || 0,
+                hint,
+                cloud: ((n.flags || 0) & DS_FLAG.CLOUD_RECALL) !== 0,
+                sparse: ((n.flags || 0) & DS_FLAG.SPARSE) !== 0,
+                hardlinkDup: ((n.flags || 0) & DS_FLAG.HARDLINK_DUPLICATE) !== 0,
+              };
+            });
             const scopeName = pathRef.current.length ? pathRef.current[pathRef.current.length - 1].name : volumeRef.current;
             info = (<><b>{scopeName}</b> 직계 {formatCount(items.length)}개 항목 · Enter/더블클릭으로 진입 · Space/D 바구니</>);
           }
         } else if (tab === 'big') {
+          const hints = toBackendHints(parsed, nowMs);
           const flags = 1 | (searchPath ? 4 : 0) | 16;
           const res = await backend.search({
-            substring: q, extension: '', categoryMask: 0, scope: 0xFFFFFFFF,
-            flags, sortMode: 0, maxResults: 500, offset: 0,
-            minSize: q ? 0 : 10 * MB, maxSize: 0,
+            substring: hints.substring, extension: hints.extension, categoryMask: 0, scope: 0xFFFFFFFF,
+            flags, sortMode: 0, maxResults: 1000, offset: 0,
+            minSize: hints.minSize || (q ? 0 : 10 * MB), maxSize: hints.maxSize, maxMtime: hints.maxMtimeMs,
           });
-          const items = (res && res.items) || [];
-          newRows = items.map((n) => ({
-            key: nodeKey(n.i), kind: 'node', node: n, name: n.name, title: n.path || n.name,
-            sub: n.path ? String(n.path).replace(/\\[^\\]*$/, '') : '',
-            size: n.size || 0, files: n.dir ? n.files : null,
-            pct: total > 0 ? ((n.size || 0) / total) * 100 : 0,
-            dir: !!n.dir, color: colorForNode(n),
+          const items = ((res && res.items) || []).filter((n) => matchesQuery(n, parsed, { searchPath, nowMs }));
+          newRows = items.map((n) => mkNodeRow(n, { sub: dirOf(n.path) }));
+          info = (<><b>큰 파일</b> {formatCount(items.length)}개{q ? '' : ' · 10 MB 이상'}{parsed.advanced && chips.map((c) => <span className="qchip" key={c}>{c}</span>)} · 전체 기준</>);
+        } else if (tab === 'old') {
+          const cutoffBase = nowMs - oldDays * 86400000;
+          const cutoff = parsed.minAgeDays > 0 ? Math.min(cutoffBase, nowMs - Math.round(parsed.minAgeDays * 86400000)) : cutoffBase;
+          const hints = toBackendHints(parsed, nowMs);
+          const flags = 1 | (searchPath ? 4 : 0) | 16;
+          const res = await backend.search({
+            substring: hints.substring, extension: hints.extension, categoryMask: 0, scope: 0xFFFFFFFF,
+            flags, sortMode: 0, maxResults: 800, offset: 0,
+            minSize: hints.minSize, maxSize: hints.maxSize, maxMtime: cutoff,
+          });
+          const items = ((res && res.items) || []).filter((n) => (
+            n.mtime && n.mtime <= cutoff && matchesQuery(n, parsed, { searchPath, nowMs })
+          ));
+          newRows = items.map((n) => mkNodeRow(n, {
+            sub: dirOf(n.path),
+            filesText: ageText(n.mtime, nowMs),
+            ageDays: (nowMs - n.mtime) / 86400000,
           }));
-          info = (<><b>큰 파일</b> {formatCount((res && res.total) || items.length)}개{q ? ` · "${q}"` : ' · 10 MB 이상'} · {formatCount(items.length)}개 표시 · 전체 기준</>);
+          info = (<><b>오래된 파일</b> {oldDaysLabel(oldDays)} 이상 미수정 · {formatCount(items.length)}개 표시 · 크기 내림차순{parsed.advanced && chips.map((c) => <span className="qchip" key={c}>{c}</span>)}</>);
+        } else if (tab === 'dup') {
+          if (!dupData) {
+            newRows = [];
+            info = <>중복 탐지 중…</>;
+          } else {
+            const groups = (dupData.groups || []).map((g) => {
+              const wasted = g.files.length > 1 ? g.files.slice(1).reduce((s, f) => s + activeSize(f, sizeMode), 0) : 0;
+              const first = g.files[0];
+              const groupAct = activeSize({ size: g.size, alloc: first.alloc }, sizeMode);
+              const kids = g.files.map((f, idx) => ({
+                key: 'f:' + f.path, kind: 'dupfile', path: f.path, name: f.name, title: f.path, sub: dirOf(f.path),
+                size: activeSize(f, sizeMode), logicalSize: f.size || 0, allocSize: f.alloc || 0,
+                files: null, pct: total > 0 ? (activeSize(f, sizeMode) / total) * 100 : 0,
+                dir: false, original: idx === 0, mtime: f.mtime || 0,
+                color: idx === 0 ? '#3ddc97' : '#f5b34a',
+                hint: getSafetyHint({ path: f.path, name: f.name, dir: false, flags: f.flags || 0 }),
+                filesText: idx === 0 ? '원본 유지' : '사본',
+              }));
+              return {
+                key: 'dg:' + (g.hash || '').slice(0, 16) + ':' + first.path, kind: 'dupgroup', dupGroup: g,
+                name: '중복 ' + g.files.length + '개 · ' + formatBytes(groupAct),
+                title: first.path, sub: dirOf(first.path), path: '',
+                size: groupAct, logicalSize: g.size, allocSize: first.alloc || 0,
+                files: g.files.length, wasted, wastedVal: wasted,
+                pct: total > 0 ? (groupAct / total) * 100 : 0,
+                dir: false, color: '#f5b34a', hint: null, _kids: kids,
+              };
+            });
+            groups.sort((a, b) => b.wasted - a.wasted);
+            newRows = groups;  // 그룹 헤더만 (사본 행은 _kids — applySorting 이 펼친다)
+            const wastedAll = groups.reduce((s, g) => s + g.wasted, 0);
+            info = (<>중복 그룹 <b>{formatCount(groups.length)}</b>개 · 회수 가능 <b>{formatBytes(wastedAll)}</b> · <b>원본 남기고 담기</b>로 사본 일괄 바구니</>);
+          }
+        } else if (tab === 'diff') {
+          if (!diffBase || !diffData) {
+            newRows = [];
+            info = diffLoading ? <>스냅샷 비교 중…</> : <>기준 스냅샷을 선택하세요</>;
+          } else {
+            const items = diffData.items || [];
+            newRows = items.map((it) => ({
+              key: it.key, kind: 'diff', path: it.path, name: it.name, title: it.path, sub: dirOf(it.path),
+              size: Math.abs(it.delta), logicalSize: it.currentSize, allocSize: it.prevSize,
+              currentSize: it.currentSize, prevSize: it.prevSize, delta: it.delta, deltaVal: it.delta,
+              deltaKind: it.kind, deltaText: formatDelta(it.delta), dir: !!it.dir,
+              files: null, pct: total > 0 ? Math.min(100, (it.currentSize / total) * 100) : 0,
+              color: it.kind === 'decrease' || it.kind === 'removed' ? '#4cc2ff' : '#3ddc97',
+              mtime: 0,
+            }));
+            info = (<>기준 <b>{diffBase.name || diffBase.id}</b> 대비 변동 <b>{formatCount(items.length)}</b>건 · 증가 큰 순 · 현재 {formatCount((currentSnap && currentSnap.entries || []).length)}개 항목 추출</>);
+          }
         } else if (tab === 'appdata') {
           const all = (appdata && appdata.groups) || [];
           const sub = q.toLowerCase();
           const groups = all.filter((g) => {
+            if (parsed.advanced) {
+              const entry = {
+                name: (g.name || '') + ' ' + (g.publisher || ''),
+                path: (g.paths || []).map((p) => p.path).join(' '),
+                size: activeSize(g, sizeMode), mtime: 0, dir: true,
+              };
+              return matchesQuery(entry, parsed, { searchPath: true, nowMs });
+            }
             if (!sub) return true;
             if ((g.name || '').toLowerCase().includes(sub)) return true;
             if ((g.publisher || '').toLowerCase().includes(sub)) return true;
@@ -394,20 +761,28 @@ export default function App() {
           });
           newRows = groups.map((g) => {
             const paths = g.paths || [];
-            const size = g.size != null ? g.size : paths.reduce((s, p) => s + (p.size || 0), 0);
+            const logical = g.size != null ? g.size : paths.reduce((s, p) => s + (p.size || 0), 0);
+            const alloc = g.alloc != null ? g.alloc : paths.reduce((s, p) => s + (p.alloc || 0), 0);
+            const size = activeSize({ size: logical, alloc }, sizeMode);
             const expanded = expandedGroups.has(g.id);
-            const kids = expanded ? paths.map((p) => ({
-              key: entryKeyForPathItem(p), kind: 'path', pathItem: p, parentKey: 'g:' + g.id,
-              name: p.path, title: p.path + (p.note ? ' — ' + p.note : ''), sub: '',
-              size: p.size || 0, files: null,
-              pct: total > 0 ? ((p.size || 0) / total) * 100 : 0,
-              dir: true, safety: p.safety || g.safety || 'caution', cat: p.cat || 0,
-            })) : [];
+            const kids = expanded ? paths.map((p) => {
+              const pAct = activeSize(p, sizeMode);
+              const hint = getSafetyHint({ path: p.path, name: String(p.path || '').split('\\').pop(), dir: true, cat: p.cat || 0 });
+              return {
+                key: entryKeyForPathItem(p), kind: 'path', pathItem: p, parentKey: 'g:' + g.id,
+                name: p.path, title: p.path + (p.note ? ' — ' + p.note : ''), sub: '', path: p.path || '',
+                size: pAct, logicalSize: p.size || 0, allocSize: p.alloc || 0, files: null,
+                pct: total > 0 ? (pAct / total) * 100 : 0,
+                dir: true, safety: p.safety || g.safety || 'caution', cat: p.cat || 0,
+                hint, filesText: hint.label,
+              };
+            }) : [];
             return {
               key: 'g:' + g.id, kind: 'group', group: g, name: g.name,
               sub: g.publisher || (g.kind === 'orphan' ? '설치 기록 없음' : ''),
               orphan: !!g.orphan, confidence: g.confidence || 'unknown', safety: g.safety || 'caution',
-              size, files: paths.length, pct: total > 0 ? (size / total) * 100 : 0,
+              size, logicalSize: logical, allocSize: alloc, files: paths.length,
+              pct: total > 0 ? (size / total) * 100 : 0,
               dir: true, expanded, _kids: kids,
             };
           });
@@ -415,13 +790,21 @@ export default function App() {
           info = (<>앱 <b>{formatCount(groups.length)}</b>개 그룹 · 고아 <b>{formatCount(orphanCount)}</b>개 · Enter 로 경로 펼치기 · 그룹 담기 = 모든 경로</>);
         } else if (tab === 'ext') {
           const sub = q.toLowerCase().replace(/^\./, '');
-          const list = extStats.filter((it) => !sub || it.ext.toLowerCase().includes(sub));
-          newRows = list.map((it) => ({
-            key: 'x:' + it.ext, kind: 'ext', name: '.' + it.ext, ext: it.ext,
-            size: it.size || 0, files: it.count || 0,
-            pct: total > 0 ? ((it.size || 0) / total) * 100 : 0,
-            cat: it.cat | 0, dir: false, color: extColor(it.ext, it.cat | 0),
-          }));
+          const list = extStats.filter((it) => {
+            if (parsed.advanced) {
+              return matchesQuery({ name: '.' + it.ext, ext: it.ext, size: activeSize(it, sizeMode), mtime: 0 }, parsed, { nowMs });
+            }
+            return !sub || it.ext.toLowerCase().includes(sub);
+          });
+          newRows = list.map((it) => {
+            const act = activeSize(it, sizeMode);
+            return {
+              key: 'x:' + it.ext, kind: 'ext', name: '.' + it.ext, ext: it.ext,
+              size: act, logicalSize: it.size || 0, allocSize: it.alloc || 0, files: it.count || 0,
+              pct: total > 0 ? (act / total) * 100 : 0,
+              cat: it.cat | 0, dir: false, color: extColor(it.ext, it.cat | 0),
+            };
+          });
           info = (<>확장자 <b>{formatCount(list.length)}</b>개 · 크기순 · Enter/클릭으로 차트 강조</>);
         }
 
@@ -437,7 +820,8 @@ export default function App() {
       }
     })();
     return () => { cancelled = true; };
-  }, [stats, tab, zoomNode, query, searchPath, expandedGroups, appdata, extStats, dataRev, backendRef]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stats, tab, zoomNode, query, parsedSearch, searchPath, expandedGroups, appdata, extStats, dataRev, sizeMode, oldDays, dupData, diffBase, diffData, diffLoading, currentSnap]);
 
   /* ── 폴더 이동 ── */
   const rebuildPath = useCallback(async (idx) => {
@@ -477,7 +861,7 @@ export default function App() {
 
   /* ── 바구니 ── */
   const toggleBasketRow = useCallback((row) => {
-    if (!row || row.kind === 'ext') return;
+    if (!row || row.kind === 'ext' || row.kind === 'diff') return;
     if (row.kind === 'group') {
       const entries = ((row.group && row.group.paths) || []).map((p) => entryFromPathItem(p, p.safety || row.group.safety));
       if (!entries.length) return;
@@ -490,12 +874,41 @@ export default function App() {
       });
       return;
     }
-    const entry = row.kind === 'path' ? entryFromPathItem(row.pathItem, row.safety) : entryFromNode(row.node);
+    let entry;
+    if (row.kind === 'path') entry = entryFromPathItem(row.pathItem, row.safety);
+    else if (row.kind === 'dupfile') {
+      entry = {
+        key: row.key, node: null, name: row.name, path: row.path, dir: false,
+        size: row.logicalSize || 0, alloc: row.allocSize || 0, cat: 0,
+        safety: toBasketSafety(row.hint && row.hint.level),
+      };
+    } else entry = entryFromNode(row.node);
     if (!entry) return;
     setBasket((prev) => {
       const next = new Map(prev);
       if (next.has(entry.key)) next.delete(entry.key);
       else next.set(entry.key, entry);
+      return next;
+    });
+  }, []);
+
+  const onDupGroupBasket = useCallback((idx) => {
+    const row = rowsRef.current[idx];
+    if (!row || row.kind !== 'dupgroup' || !row.dupGroup) return;
+    const copies = (row.dupGroup.files || []).slice(1);  // 인덱스 0 = 원본 유지
+    if (!copies.length) return;
+    const entries = copies.map((f) => {
+      const hint = getSafetyHint({ path: f.path, name: f.name, dir: false, flags: f.flags || 0 });
+      return {
+        key: 'f:' + f.path, node: null, name: f.name, path: f.path, dir: false,
+        size: f.size || 0, alloc: f.alloc || 0, cat: 0, safety: toBasketSafety(hint.level),
+      };
+    });
+    setBasket((prev) => {
+      const next = new Map(prev);
+      const allIn = entries.every((e) => next.has(e.key));
+      if (allIn) entries.forEach((e) => next.delete(e.key));
+      else entries.forEach((e) => next.set(e.key, e));
       return next;
     });
   }, []);
@@ -515,7 +928,9 @@ export default function App() {
     if (!backend || basketBusy || basketRef.current.size === 0) return;
     setBasketBusy(true);
     try {
-      const entries = Array.from(basketRef.current.values());
+      const sm = sizeModeRef.current;
+      const rawEntries = Array.from(basketRef.current.values());
+      const entries = rawEntries.map((e) => ({ ...e, size: activeSize(e, sm) }));
       const withPaths = await Promise.all(entries.map(async (e) => {
         let p = e.path;
         if (!p && e.node != null) { try { p = await backend.getNodePath(e.node); } catch (err) { p = ''; } }
@@ -558,6 +973,7 @@ export default function App() {
           const sl = await loadSlices(z);
           sliceSizeRef.current = (sl.sunburst || sl.treemap)?.size || statsRes.logical || 0;
           setSlices(sl);
+          currentSnapCacheRef.current = { rev: -1, snap: null };
           setDataRev((r) => r + 1);
         } else {
           showToast('변경 사항을 반영하려고 다시 스캔합니다…', 'ok', 2200);
@@ -610,6 +1026,13 @@ export default function App() {
     setFocusIndex(0);
     setSelectedKey(null);
     setSorting([{ id: 'size', desc: true }]);
+  }, []);
+
+  const onSizeMode = useCallback((m) => {
+    if (m !== 'logical' && m !== 'alloc') return;
+    setSizeMode(m);
+    setFocusIndex(0);
+    setSelectedKey(null);
   }, []);
 
   const onRowClick = useCallback((idx) => {
@@ -668,6 +1091,38 @@ export default function App() {
     setFocusIndex(0);
   }, []);
 
+  /* ── 내보내기 (CSV / JSON) ── */
+  const onExport = useCallback(async (format) => {
+    const backend = backendRef.current;
+    if (!backend) return;
+    setExportBusy(true);
+    try {
+      const expRows = buildExportRows(rowsRef.current, { mode: sizeModeRef.current });
+      const st = statsRef.current;
+      const fmt = format === 'json' ? 'json' : 'csv';
+      const content = fmt === 'json'
+        ? rowsToJson(expRows, {
+          volume: volumeRef.current, mode: sizeModeRef.current, tab: tabRef.current,
+          logicalTotal: st ? st.logical : 0, allocTotal: st ? st.alloc : 0,
+        })
+        : rowsToCsv(expRows);
+      const fileName = exportFileName(volumeRef.current, fmt);
+      let res;
+      if (typeof backend.saveExport === 'function') res = await backend.saveExport(fmt, fileName, content);
+      else if (fmt === 'csv' && typeof backend.exportCsv === 'function') res = await backend.exportCsv(expRows);
+      else res = { ok: false, error: '지원되지 않는 내보내기 형식' };
+      if (res && res.ok) {
+        showToast((fmt === 'json' ? 'JSON' : 'CSV') + ' 내보내기 완료 · ' + formatCount(expRows.length) + '개 항목' + (res.path ? ' → ' + res.path : ''), 'ok', 3400);
+      } else if (!(res && res.canceled)) {
+        showToast('내보내기 실패' + (res && res.error ? ': ' + res.error : ''), 'err', 3600);
+      }
+    } catch (e) {
+      showToast('내보내기 실패: ' + e.message, 'err', 3600);
+    } finally {
+      setExportBusy(false);
+    }
+  }, [showToast]);
+
   /* ── 브레드크럼 ── */
   const onCrumb = useCallback((idx) => {
     const seg = pathRef.current[idx];
@@ -697,7 +1152,7 @@ export default function App() {
     try {
       const res = await backend.restartAsAdmin();
       if (res && res.ok) showToast('관리자 권한으로 다시 실행합니다…', 'ok');
-      else showToast('관리자 재실행을 시작하지 못했습니다.', 'warn');
+      else showToast(modeRef.current === 'demo' ? '데모 모드에서는 관리자 재실행을 지원하지 않습니다.' : '관리자 재실행을 시작하지 못했습니다.', 'warn');
     } catch (e) { showToast('관리자 재실행 실패: ' + e.message, 'err'); }
   }, [showToast]);
   const onCancelScan = useCallback(() => {
@@ -725,6 +1180,7 @@ export default function App() {
       }
       if (key === 'Escape') {
         if (typing) { if (t && t.blur) t.blur(); return; }
+        if (issuesOpen) { setIssuesOpen(false); return; }
         if (highlightExtRef.current) { setHighlightExt(null); return; }
         if (basketRef.current.size > 0) { setBasket(new Map()); return; }
         if (pathRef.current.length > 1) zoomUp();
@@ -773,22 +1229,72 @@ export default function App() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onSearchChange, startScan, toggleBasketRow, zoomTo, zoomUp]);
+  }, [onSearchChange, startScan, toggleBasketRow, zoomTo, zoomUp, issuesOpen]);
 
   /* ── 디버그/측정용 상태 노출 ── */
   if (typeof window !== 'undefined') {
     window.__dsDebug = {
       getState: () => ({
-        mode: modeRef.current, scanning: scanningRef.current, tab, view, zoomNode,
+        mode: modeRef.current, scanning: scanningRef.current, tab, view, zoomNode, sizeMode,
         rowCount: rowsRef.current.length, basketSize: basketRef.current.size,
         focusIndex: focusIndexRef.current, search: query, highlightExt: highlightExtRef.current,
-        stats: stats ? { files: stats.files, dirs: stats.dirs, nodes: stats.nodes, logical: stats.logical, elapsedMs: stats.elapsedMs, mode: stats.mode } : null,
+        parsedSearch: describeQuery(parsedSearch),
+        oldDays, issuesTotal: issues.total, issuesOpen,
+        snapshotCount: snapshots.length, diffBaseId, diffCount: diffData ? diffData.items.length : 0,
+        diffTotals: diffData ? diffData.totals : null,
+        dupGroupCount: dupData ? dupData.groupCount : 0,
+        dupWasted: dupData ? dupData.totalWasted : 0,
+        dupMinSize,
+        exportLast: (typeof window !== 'undefined' && window.__dsLastExport) || null,
+        stats: stats ? { files: stats.files, dirs: stats.dirs, nodes: stats.nodes, logical: stats.logical, alloc: stats.alloc, elapsedMs: stats.elapsedMs, mode: stats.mode } : null,
+        activeTotal: stats ? activeSize(stats, sizeMode) : 0,
         path: pathRef.current,
       }),
+      getRows: (n) => rowsRef.current.slice(0, n || 5).map((r) => ({ kind: r.kind, name: r.name, path: r.path, size: r.size, delta: r.delta, deltaKind: r.deltaKind })),
     };
   }
 
   const scopeLabel = path.length ? path[path.length - 1].name : volume;
+
+  let extras = null;
+  if (tab === 'old') {
+    const fr = rows[focusIndex] || rows[0];
+    extras = (
+      <OldExtras
+        days={oldDays}
+        onDaysChange={(d) => { setOldDays(d); setFocusIndex(0); setSelectedKey(null); }}
+        hist={ageHist}
+        hint={fr && fr.hint ? fr.hint : null}
+        focusName={fr ? fr.name : ''}
+        focusPath={fr ? fr.path : ''}
+        sizeMode={sizeMode}
+      />
+    );
+  } else if (tab === 'diff') {
+    extras = (
+      <DiffExtras
+        snapshots={snapshots}
+        baseId={diffBaseId}
+        onBaseChange={(id) => { setDiffBaseId(id); setFocusIndex(0); setSelectedKey(null); }}
+        onSave={onSnapshotSave}
+        onDelete={onSnapshotDelete}
+        saving={snapBusy}
+        diff={diffData}
+        currentInfo={currentSnap ? snapshotMeta(currentSnap) : null}
+        loading={diffLoading}
+      />
+    );
+  } else if (tab === 'dup') {
+    extras = (
+      <DupExtras
+        minSize={dupMinSize}
+        onMinSizeChange={(v) => { setDupMinSize(v); setFocusIndex(0); setSelectedKey(null); }}
+        data={dupData}
+        loading={dupLoading}
+        sizeMode={sizeMode}
+      />
+    );
+  }
 
   return (
     <div id="app">
@@ -799,6 +1305,9 @@ export default function App() {
         onToggleSearchPath={onToggleSearchPath} onClearSearch={onClearSearch}
         onSearchKeyDown={onSearchKeyDown}
         searchInputRef={searchRef} onAdmin={onAdmin} onRescan={onRescan}
+        sizeMode={sizeMode} onSizeMode={onSizeMode} activeTotal={activeTotal}
+        issuesTotal={issues.total} onShowIssues={() => setIssuesOpen(true)}
+        onExport={onExport} exportBusy={exportBusy}
       />
 
       <div className="crumbbar" id="crumbbar">
@@ -825,7 +1334,7 @@ export default function App() {
           onClick={zoomUp}
         >↑ 상위로</button>
         <span className="crumb-hint" id="crumbHint">
-          ↑↓ 이동 · Enter/→ 진입 · ←/Backspace 상위 · Space/D 바구니
+          {sizeMode === 'alloc' ? '할당 크기(Size on Disk) 기준' : '논리 크기 기준'} · ↑↓ 이동 · Enter/→ 진입 · ←/Backspace 상위 · Space/D 바구니 · Ctrl+F 검색
         </span>
       </div>
 
@@ -835,6 +1344,7 @@ export default function App() {
           tab={tab}
           onTab={onTab}
           appdataCount={(appdata && appdata.groups && appdata.groups.length) || 0}
+          dupCount={dupData ? dupData.groupCount : 0}
           listInfo={listInfo}
           loading={listLoading}
           sorting={sorting}
@@ -848,14 +1358,18 @@ export default function App() {
           onRowHover={onRowHover}
           onRowBasket={onRowBasket}
           onCaretClick={onCaretClick}
+          onDupGroupBasket={onDupGroupBasket}
+          extras={extras}
         />
 
         <ChartPanel
           view={view}
           onView={onView}
-          slice={slice}
+          slice={viewSlice}
           stats={stats}
-          extStats={extStats}
+          totalSize={activeTotal}
+          sizeMode={sizeMode}
+          extStats={viewExtStats}
           highlightExt={highlightExt}
           onToggleExt={onToggleExt}
           selectedKey={selectedKey}
@@ -882,6 +1396,15 @@ export default function App() {
         sub={scanSub}
         progress={progress}
         onCancel={onCancelScan}
+      />
+
+      <IssuesModal
+        open={issuesOpen}
+        issues={issues}
+        isAdmin={isAdmin}
+        mode={mode}
+        onClose={() => setIssuesOpen(false)}
+        onAdmin={() => { setIssuesOpen(false); onAdmin(); }}
       />
 
       <div id="tooltip" ref={tooltipRef} className="tooltip hidden" role="tooltip" />

@@ -43,7 +43,7 @@ DiskScope/
 │  │  ├─ usn_watcher.hpp/.cpp         # 실시간 변경 감시
 │  │  └─ win_util.hpp
 │  └─ tests/
-│     ├─ test_flat_tree.cpp           # 단위 테스트 139건 (Linux/Windows 공용)
+│     ├─ test_flat_tree.cpp           # 단위 테스트 165건 (Linux/Windows 공용)
 │     └─ test_c_api_smoke.cpp         # C ABI 상태/JSON 점검 (비 Windows 빌드용)
 ├─ src/DiskScope.App/                 # C# .NET 8 WPF 호스트
 │  ├─ DiskScope.App.csproj
@@ -52,18 +52,22 @@ DiskScope/
 │  ├─ MainWindow.xaml / MainWindow.xaml.cs   # WebView2 호스팅, diskscope.local 매핑, 메시지 브리지
 │  ├─ Interop/NativeScanner.cs        # P/Invoke, 100ms 진행률 폴링
 │  ├─ Services/AppDataMapper.cs       # 4단계 AppData↔앱 매핑, 고아 감지
-│  ├─ Services/ShellActions.cs        # 탐색기/클립보드/휴지통/CSV/드라이브/관리자 재실행
+│  ├─ Services/SnapshotStore.cs       # v3 스냅샷 저장소(%LocalAppData%\DiskScope\snapshots)
+│  ├─ Services/DuplicateFinder.cs     # v3 2단계 중복 탐지(크기 그룹 → 64KB 앞·뒤 SHA-256)
+│  ├─ Services/ShellActions.cs        # 탐색기/클립보드/휴지통/CSV/텍스트 저장/드라이브/관리자 재실행
 │  └─ assets/appdata_rules.json       # 내장 룰 DB (41개 규칙, 30+ 앱·개발 캐시)
 ├─ web-src/                           # WebUI 소스 (esbuild 번들)
 │  ├─ package.json / package-lock.json
 │  ├─ build.mjs                       # esbuild 스크립트: src → ../web (타이밍/용량 출력)
 │  ├─ index.html                      # 템플릿 (부트 스플래시 + mock_data/app.js defer)
 │  └─ src/
-│     ├─ main.jsx / App.jsx           # React 19: 상태·데이터·키보드·바구니
+│     ├─ main.jsx / App.jsx           # React 19: 상태·데이터·키보드·바구니·v3 기능 오케스트레이션
 │     ├─ bridge.js / format.js / perf.js
+│     ├─ searchQuery.js / snapshotDiff.js / safetyHints.js / exportRows.js  # v3 순수 로직
 │     ├─ sunburst.js / treemap.js     # d3-hierarchy layout + Canvas 2D
 │     ├─ styles.css                   # 모던 다크 데스크톱 테마
-│     └─ components/                  # TopBar, ListPanel(TanStack), ChartPanel, BasketBar, ScanOverlay, ToastHost
+│     └─ components/                  # TopBar, ListPanel(TanStack), ChartPanel, BasketBar, ScanOverlay, ToastHost, TabExtras, IssuesModal
+│  └─ test/                           # v3 Node 단위 테스트 (node --test test/)
 └─ web/                               # WebUI 산출물 (커밋됨, 일반 브라우저에서도 동작)
    ├─ index.html / styles.css
    ├─ app.js                          # esbuild 번들(React + TanStack Table/Virtual + d3-hierarchy)
@@ -137,7 +141,8 @@ python -m http.server 8080
 # 브라우저에서 http://localhost:8080/index.html
 ```
 `window.chrome.webview` 가 없으면 `mock_data.js` 데모 백엔드가 자동 선택되어
-가상의 C: 1TB 드라이브(약 10,800개 파일, 268GB 사용)로 검색·필터·줌·휴지통 이동까지 모두 동작합니다.
+가상의 C: 1TB 드라이브(약 10,800개 파일, 논리 288 GB / 할당 279 GB)로 검색·필터·줌·중복·스냅샷 Diff·휴지통 이동까지 모두 동작합니다.
+WebUI 순수 로직 단위 테스트: `cd web-src && npm test` (Node 18+, `node --test test/`).
 
 ---
 
@@ -232,10 +237,10 @@ ds_free_buffer(p) / ds_get_last_error(h)
      → 코어 트리에 `DS_CAT_ORPHAN_APPDATA` 태깅 → 스마트 필터 `고아 AppData` 로 즉시 조회.
 - 크기는 파일시스템 재순회 없이 코어 트리에서 `ds_lookup_path_info` 로 가져옵니다.
 
-### 4.6 WebUI 레이아웃 (v2 — Baobab + DaisyDisk 하이브리드)
-- **상단 슬림 바**: 드라이브 선택기, 즉시 검색(이름↔경로 토글), 스캔 시간·방식/파일 수/총 용량 배지, 다시 스캔, 관리자 재실행.
+### 4.6 WebUI 레이아웃 (v2 — Baobab + DaisyDisk 하이브리드, v3 확장)
+- **상단 슬림 바**: 드라이브 선택기, 즉시 검색(이름↔경로 토글, v3 고급 문법), **논리/할당 크기 토글**, 스캔 시간·방식/파일 수/총 용량 배지, **읽기 실패 배지**, **내보내기(CSV/JSON) 메뉴**, 다시 스캔, 관리자 재실행.
 - **브레드크럼 바**: 클릭으로 상위 이동, `↑↓` 이동 · `Enter/→` 진입 · `←/Backspace` 상위 · `Space/D` 바구니 안내.
-- **좌측 52% (Baobab 테이블)**: 탭 `폴더 트리`(기본) · `큰 파일` · `앱(AppData)` · `확장자`. 4컬럼 `폴더/이름`(차트와 1:1 컬러 점 + 신뢰도/고아 배지) · `%`(막대) · `크기` · `파일 수`. TanStack Table(헤더 정렬) + TanStack Virtual(가상 스크롤).
+- **좌측 52% (Baobab 테이블)**: 탭 `폴더 트리`(기본) · `큰 파일` · `오래된 파일` · `중복` · `스냅샷` · `앱(AppData)` · `확장자`. 4컬럼 `폴더/이름`(차트와 1:1 컬러 점 + 신뢰도/고아 배지) · `%`(막대) · `크기` · `파일 수`. TanStack Table(헤더 정렬) + TanStack Virtual(가상 스크롤).
 - **우측 48% (차트)**: 기본 **Sunburst**(`d3.partition`) ↔ **Treemap**(`d3.treemap` Squarified) 토글, High-DPI Canvas 2D. 호버 툴팁·선택/호버 하이라이트·더블클릭 줌인·중앙 원 클릭 상위 이동, 목록과 양방향 연동. 하단 확장자 범례 클릭 → 강조.
 - **하단 DaisyDisk 바구니**: 지울 항목을 담으면 `N개 항목 · X.XX GB 확보 예정` 과 안전도 배지를 표시. 칩별 ✕ 제외, `비우기`, `휴지통으로 이동`(확인 → `moveToRecycleBin` → 데모 즉시 갱신 / 네이티브 자동 재스캔).
 - **키보드(ncdu 스타일)**: `↑/↓`, `Enter/→` 진입, `←/Backspace` 상위, `d`/`Space` 담기/빼기, `Ctrl+F` 검색, `F5` 재스캔, `Esc` 해제/상위.
@@ -246,6 +251,17 @@ ds_free_buffer(p) / ds_get_last_error(h)
 `FSCTL_READ_USN_JOURNAL` 로 CREATE/DELETE/RENAME/DATA 변경 이벤트를 UTF-8 이름과 함께 돌려줍니다.
 현재 UI 에는 연결되어 있지 않고, 증분 리프레시용 API 로만 제공됩니다.
 
+### 4.8 v3 차별화 기능 7종
+1. **스냅샷 저장·비교(Diff)** — `스냅샷` 탭. 현재 스캔의 상위 항목(폴더 100MB+, 파일 10MB+)을 경량 JSON 스냅샷으로 만든다(`snapshotDiff.js`). 기준 스냅샷과 경로(대소문자 무시)로 비교해 `증가/감소/신규/삭제됨`, `+12.4 GB`/`-3.1 GB` 델타, 증가 큰 순 정렬, 순변화·건수 요약. 저장은 네이티브 `SnapshotStore`(`%LocalAppData%\DiskScope\snapshots\{id}.json`, 브리지 `listSnapshots/saveSnapshot/loadSnapshot/deleteSnapshot`), 데모는 `localStorage` + 기본 샘플(`2026-12-02 기준 (샘플)`). 논리/할당 모드에 따라 같은 스냅샷도 다르게 비교된다.
+2. **오래된 파일 + 삭제 안전도** — `오래된 파일` 탭에서 `30/90/180/365일+` 미수정 파일을 크기순으로 표시하고, 상단에 7구간 연령대 분포 막대(QDirStat식, 코어 `FlatTree::AgeHistogram` / `ds_get_age_histogram`)를 그린다. `safetyHints.js` 가 `pagefile.sys`·`hiberfil.sys`·`swapfile.sys`·`WinSxS`·`SoftwareDistribution`·`Installer`·`$Recycle.Bin`·`CrashDumps`·`Temp`·`System Volume Information`·`Windows.old`·WSL/Docker `vhdx`·`ProgramData\Package Cache`·AppData 캐시/개발/IDE/UWP 규칙·클라우드 스텁·스파스까지 `안전/주의/보호/사용자 데이터` 등급과 한 줄 설명(재생성 여부)을 배지와 선택 항목 카드로 보여 준다.
+3. **고급 검색 문법(Everything식)** — `searchQuery.js`(순수 모듈, `node --test`): 크기 `>500MB` `>=1GB` `<10MB`, 글로브 `*.iso` `report_*.pdf`, `ext:zip` `ext:mp4,mkv`, 나이 `age:180d` `age:1y`, 제외 `-Windows` `-path:ProgramData` `-ext:tmp`, 따옴표 구문, 일반 텍스트 AND. 코어 `DsSearchQuery.maxMtimeMs`로 나이 필터를 스캔 결과에서 먼저 거른다.
+4. **중복 파일 탐지** — `중복` 탭. 동일 크기(1MB/10MB/100MB 필터) 그룹 → 앞 64KB+뒤 64KB SHA-256 부분 해시 → 중복 그룹·회수 가능 용량. 그룹별 `원본 남기고 담기`(인덱스 0 원본 유지, 나머지 사본 일괄 바구니)와 개별 사본 담기. 네이티브 `Services/DuplicateFinder.cs` 가 C++ 검색 후보 경로로 실제 파일 I/O 해싱을 `Task.Run` 병렬 수행. 데모(`mock_data.js`)에는 실제 중복 세트 6그룹(회수 10.84 GB)이 들어 있다.
+5. **논리 크기 vs 할당 크기** — 상단 `논리/할당` 토글이 목록·정렬·%·Sunburst/Treemap 슬라이스·요약 배지·바구니·Diff 에 일관 적용된다. 코어는 `kFlagCloudRecall`/`kFlagOffline`(`$FILE_NAME` RECALL_ON_DATA_ACCESS/OPEN/OFFLINE, Win32 속성)과 스파스/압축 실제 할당(Win32 `GetCompressedFileSizeW`)을 지원하고 `DS_FLAG_*` 로 노출한다. 목록에 `☁ 클라우드`·`스파스`·`하드링크 중복` 배지를 표시한다.
+6. **읽기 실패 배너·모달** — Win32 폴백 스캐너가 권한 오류 등으로 건너뛴 폴더를 `ScanIssue{path,error,code}`로 기록(최대 200개 저장 + 전체 수) → `ds_get_scan_issues`/`getVolumeStats.issues` → 상단 `⚠ 읽기 실패 N개 · 상세 보기` → 모달 목록과 비관리자 `관리자로 다시 스캔` 버튼.
+7. **결과 내보내기** — `exportRows.js` 가 현재 보이는 목록을 CSV(UTF-8 BOM, CRLF, 인용 이스케이프) 또는 JSON(메타·행 수 포함)으로 변환. 네이티브는 `saveExport` 명령이 `SaveFileDialog` 로 저장(`ShellActions.WriteTextFile`), 데모는 Blob 다운로드.
+
+순수 모듈 단위 테스트: `cd web-src && npm test` (= `node --test test/`) → `searchQuery`·`snapshotDiff`·`safetyHints`·`exportRows` 23개.
+
 ---
 
 ## 5. 검증 상태
@@ -255,7 +271,12 @@ ds_free_buffer(p) / ds_get_last_error(h)
 ### Linux에서 실제로 수행해 통과한 것
 | 항목 | 방법 | 결과 |
 |---|---|---|
-| `flat_tree` 단위 테스트 | `g++` 대신 zig 0.17 `zig c++ -std=c++20` (clang 22) + CMake/Ninja | **139/139 통과** (롤업·하드링크·경로·카테고리·검색 14종·Top-N·확장자 통계·고아 태깅·10만 노드) |
+| `flat_tree` 단위 테스트 | zig 0.17 `zig c++` + CMake/Ninja | **165/165 통과** (기존 139 + v3: 클라우드/스파스 플래그·할당 합계·`maxMtimeMs` 검색·연령대 분포·`AddNodeFlags`) |
+| Node 단위 테스트 (v3) | `node --test web-src/test/` | **23/23 통과** (`searchQuery` 8 · `snapshotDiff` 5 · `safetyHints` 6 · `exportRows` 4) |
+| C ABI 스모크 (v3) | `test_c_api_smoke` | **23/23 통과** (`ds_get_scan_issues`·`ds_get_age_histogram`·`issues` 필드 포함) |
+| Playwright v3 시나리오 | 2560×1440, 7탭·고급검색·논리/할당·중복·스냅샷·모달·내보내기·휴지통 | **58/58 통과**, 콘솔/페이지 오류 0 |
+| Playwright v3 네이티브 브리지(모의) | 가짜 `chrome.webview` 호스트가 v3 명령까지 응답 | **PASS**, 콘솔 오류 0 |
+| v3 로딩 계측 | 3회 중앙값 | DOMContentLoaded 33.7 ms · FCP 56 ms · Sunburst 첫 렌더 1,633.9 ms · Treemap 전환 9.2 ms · 탭 준비 old 72.7 ms / dup +65.5 ms / diff +380 ms |
 | `scanner_api.cpp` 크로스 컴파일 | 비 Windows 스텁 스캐너로 `ScannerCore` 정적 라이브러리 빌드 | **경고 0, 빌드 성공** |
 | C ABI 스모크 | `test_c_api_smoke` (상태 전이, not_ready 거절, 인자 검증, list_volumes) | **통과** |
 | JS 문법 | Playwright 번들 Node v26 `node --check` (mock_data/treemap/sunburst/app.js) | **4/4 통과** |
@@ -282,4 +303,6 @@ ds_free_buffer(p) / ds_get_last_error(h)
 - Win32 폴백의 `allocSize` 는 클러스터 크기 올림 근사입니다 (`$MFT` 경로는 정확한 allocated size).
 - AppData 매핑은 현재 사용자(실행 계정)의 `%LOCALAPPDATA%`/`%APPDATA%` 기준이며, 시스템 드라이브가 아닌 볼륨을 스캔하면 빈 맵을 돌려줍니다.
 - `usn_watcher` 는 API 만 제공하며 UI 실시간 갱신에는 아직 연결되어 있지 않습니다.
+- v3 중복 탐지는 2단계(부분 해시: 앞 64KB+뒤 64KB)로 빠르게 걸러내며, 전체 파일 해시는 하지 않습니다(같은 크기·앞뒤 64KB가 같은 극히 드문 파일은 오탐 가능).
+- 하드링크 중복 플래그(`DS_FLAG_HARDLINK_DUPLICATE`)는 노출·합산 제외·배지까지 구현됐고, 스캐너의 실제 계수는 다음 작업입니다.
 - WebUI 데모(`mock_data.js`)의 드라이브/파일 수·용량은 시연용 합성 데이터입니다.

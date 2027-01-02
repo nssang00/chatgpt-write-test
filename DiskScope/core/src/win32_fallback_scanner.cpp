@@ -25,10 +25,29 @@
 #include "flat_tree.hpp"
 #include "win_util.hpp"
 
+// 구버전 Windows SDK 헤더에는 없을 수 있는 클라우드 속성 비트
+#ifndef FILE_ATTRIBUTE_RECALL_ON_OPEN
+#  define FILE_ATTRIBUTE_RECALL_ON_OPEN 0x00040000
+#endif
+#ifndef FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+#  define FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS 0x00400000
+#endif
+
 namespace ds::win32 {
 namespace {
 
 using namespace ds::win;
+
+constexpr size_t kMaxStoredIssues = 200;
+
+const char* IssueErrorName(DWORD code) {
+  switch (code) {
+    case ERROR_ACCESS_DENIED: return "access_denied";
+    case ERROR_PATH_NOT_FOUND: return "path_not_found";
+    case ERROR_SHARING_VIOLATION: return "sharing_violation";
+    default: return "io_error";
+  }
+}
 
 struct WorkItem {
   NodeIdx node;
@@ -90,6 +109,7 @@ ScanResult ScanVolume(ScanContext& ctx, const std::string& volume, uint32_t thre
   size_t pending = 1;
   std::atomic<bool> stop{false};
   std::mutex treeMtx;
+  std::mutex issueMtx;  // res.issues/issueTotal 보호
 
   queue.push_back(WorkItem{0, extRoot});
 
@@ -99,7 +119,28 @@ ScanResult ScanVolume(ScanContext& ctx, const std::string& volume, uint32_t thre
     WIN32_FIND_DATAW fd;
     HANDLE hf = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch,
                                  nullptr, FIND_FIRST_EX_LARGE_FETCH);
-    if (hf == INVALID_HANDLE_VALUE) return;
+    if (hf == INVALID_HANDLE_VALUE) {
+      const DWORD err = GetLastError();
+      // 빈 폴더(ERROR_FILE_NOT_FOUND)는 실패가 아니다. 권한 거부 등만 "읽기 실패"로 기록.
+      if (err != ERROR_FILE_NOT_FOUND && err != ERROR_NO_MORE_FILES) {
+        {
+          std::lock_guard<std::mutex> lk(issueMtx);
+          res.issueTotal += 1;  // issueTotal 은 스캔 종료 후 res 로 복사 (단일 기록 지점)
+          if (res.issues.size() < kMaxStoredIssues) {
+            ScanIssue issue;
+            issue.path = DisplayPath(item.path);
+            issue.error = IssueErrorName(err);
+            issue.code = static_cast<int32_t>(err);
+            res.issues.push_back(std::move(issue));
+          }
+        }
+        if (item.node != 0) {
+          std::lock_guard<std::mutex> tlk(treeMtx);
+          tree.AddNodeFlags(item.node, kFlagUnreadable);
+        }
+      }
+      return;
+    }
 
     do {
       if (stop.load(std::memory_order_relaxed) || ctx.IsCancelled()) break;
@@ -114,6 +155,16 @@ ScanResult ScanVolume(ScanContext& ctx, const std::string& volume, uint32_t thre
       if (!isDir) {
         logical = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
         alloc = RoundUp(logical, cluster);
+        // 스파스/압축 파일은 실제 할당 크기를 OS 에서 조회 (실패 시 클러스터 올림 근사 유지)
+        if (attrs & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED)) {
+          const std::wstring full = item.path + fn;
+          DWORD hi = 0;
+          const DWORD lo = GetCompressedFileSizeW(full.c_str(), &hi);
+          if (lo != INVALID_FILE_SIZE || GetLastError() == NO_ERROR) {
+            const uint64_t actual = (static_cast<uint64_t>(hi) << 32) | lo;
+            if (actual <= logical) alloc = RoundUp(actual, cluster);
+          }
+        }
       }
 
       uint16_t nflags = kFlagNone;
@@ -123,6 +174,8 @@ ScanResult ScanVolume(ScanContext& ctx, const std::string& volume, uint32_t thre
       if (attrs & FILE_ATTRIBUTE_SYSTEM) nflags |= kFlagSystem;
       if (attrs & FILE_ATTRIBUTE_COMPRESSED) nflags |= kFlagCompressed;
       if (attrs & FILE_ATTRIBUTE_SPARSE_FILE) nflags |= kFlagSparse;
+      if (attrs & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN)) nflags |= kFlagCloudRecall;
+      if (attrs & FILE_ATTRIBUTE_OFFLINE) nflags |= kFlagOffline;
 
       const uint64_t mtime = FileTimeTicks(fd.ftLastWriteTime);
       const std::string nameUtf8 = WideToUtf8(fn, static_cast<int>(wcslen(fn)));

@@ -535,6 +535,95 @@ static void TestLargeTreeRollup() {
   CHECK(r.hits.size() == static_cast<size_t>(kDirs));
 }
 
+
+static void TestAllocCloudFlagsAndAddFlags() {
+  std::printf("[TestAllocCloudFlags]\n");
+  FlatTree t;
+  t.Reset("C:");
+  const uint64_t now = 1767225600000ull;  // 2026-01-01
+  const uint64_t day = 86400000ull;
+  const uint64_t ftNow = FlatTree::UnixMsToFiletime(now);
+  NodeIdx dir = t.AddNode(0, "OneDrive", 0, 0, ftNow, kFlagDirectory);
+  NodeIdx cloud = t.AddNode(dir, "cloud.psd", 800 * MB, 0, ftNow - 10 * day * 10000ull, kFlagCloudRecall);
+  NodeIdx off = t.AddNode(dir, "offline.bin", 100 * MB, 100 * MB, ftNow, kFlagOffline);
+  NodeIdx sparse = t.AddNode(0, "sparse.vhdx", 1000 * MB, 8 * MB, ftNow, kFlagSparse);
+  t.Finalize();
+  CHECK((t.Node(cloud).flags & kFlagCloudRecall) != 0);
+  CHECK((t.Node(off).flags & kFlagOffline) != 0);
+  CHECK((t.Node(sparse).flags & kFlagSparse) != 0);
+  // 논리 vs 할당: 클라우드 스텁(alloc 0) + 스파스(alloc 8MB)
+  CHECK_EQ_U64(t.Node(dir).logicalSize, 900 * MB);
+  CHECK_EQ_U64(t.Node(dir).allocSize, 100 * MB);
+  CHECK_EQ_U64(t.Node(0).logicalSize, 1900 * MB);
+  CHECK_EQ_U64(t.Node(0).allocSize, 108 * MB);
+  CHECK_EQ_U64(FlatTree::FiletimeToUnixMs(t.Node(cloud).lastWriteTime), now - 10 * day);
+  CHECK_EQ_U64(FlatTree::FiletimeToUnixMs(0), 0);
+  t.AddNodeFlags(sparse, kFlagUnreadable);
+  CHECK((t.Node(sparse).flags & kFlagUnreadable) != 0);
+}
+
+static void TestSearchMaxMtime() {
+  std::printf("[TestSearchMaxMtime]\n");
+  FlatTree t;
+  t.Reset("C:");
+  const uint64_t now = 1767225600000ull;
+  const uint64_t day = 86400000ull;
+  NodeIdx dir = t.AddNode(0, "Videos", 0, 0, FlatTree::UnixMsToFiletime(now), kFlagDirectory);
+  NodeIdx oldFile = t.AddNode(dir, "old.mp4", 100 * MB, 100 * MB, FlatTree::UnixMsToFiletime(now - 400 * day), 0);
+  t.AddNode(dir, "recent.mp4", 200 * MB, 200 * MB, FlatTree::UnixMsToFiletime(now - 10 * day), 0);
+  t.AddNode(dir, "unknown.mp4", 300 * MB, 300 * MB, 0, 0);
+  t.Finalize();
+
+  SearchQuery q;
+  q.flags = kSearchIncludeFiles;
+  q.maxResults = 100;
+  q.maxMtimeMs = now - 180 * day;
+  SearchResult r;
+  t.Search(q, r);
+  CHECK_EQ_U64(r.totalMatched, 1);
+  CHECK(r.hits.size() == 1 && r.hits[0] == oldFile);
+
+  // maxMtime 0 = 제한 없음 → 최신/미상 포함 전체 파일
+  q.maxMtimeMs = 0;
+  SearchResult all;
+  t.Search(q, all);
+  CHECK_EQ_U64(all.totalMatched, 3);
+}
+
+static void TestAgeHistogram() {
+  std::printf("[TestAgeHistogram]\n");
+  FlatTree t;
+  t.Reset("C:");
+  const uint64_t now = 1767225600000ull;
+  const uint64_t day = 86400000ull;
+  NodeIdx dir = t.AddNode(0, "Files", 0, 0, 0, kFlagDirectory);
+  t.AddNode(dir, "a.bin", 10 * MB, 10 * MB, FlatTree::UnixMsToFiletime(now - 5 * day), 0);
+  t.AddNode(dir, "b.bin", 20 * MB, 20 * MB, FlatTree::UnixMsToFiletime(now - 60 * day), 0);
+  t.AddNode(dir, "c.bin", 30 * MB, 30 * MB, FlatTree::UnixMsToFiletime(now - 300 * day), 0);
+  t.AddNode(dir, "d.bin", 40 * MB, 40 * MB, FlatTree::UnixMsToFiletime(now - 4000 * day), 0);
+  t.AddNode(dir, "e.bin", 50 * MB, 50 * MB, 0, 0);  // 수정 시각 미상 → 최근 구간
+  t.Finalize();
+  const uint32_t bounds[] = {30, 90, 180, 365, 730, 1825};
+  const std::vector<AgeBucket> h = t.AgeHistogram(0, now, bounds, 6);
+  CHECK_EQ_U64(h.size(), 7);
+  CHECK_EQ_U64(h[0].count, 2);
+  CHECK_EQ_U64(h[0].logical, 60 * MB);
+  CHECK_EQ_U64(h[1].count, 1);
+  CHECK_EQ_U64(h[1].logical, 20 * MB);
+  CHECK_EQ_U64(h[2].count, 0);
+  CHECK_EQ_U64(h[3].count, 1);
+  CHECK_EQ_U64(h[3].logical, 30 * MB);
+  CHECK_EQ_U64(h[6].count, 1);
+  CHECK_EQ_U64(h[6].logical, 40 * MB);
+  CHECK_EQ_U64(h[6].maxDays, 0);
+  const std::vector<AgeBucket> scoped = t.AgeHistogram(dir, now, bounds, 6);
+  CHECK_EQ_U64(scoped[0].count, 2);
+  // 파일만 집계 (폴더 제외): 총 파일 수 = 5
+  uint64_t totalCount = 0;
+  for (const auto& b : h) totalCount += b.count;
+  CHECK_EQ_U64(totalCount, 5);
+}
+
 int main() {
   std::printf("DiskScope flat_tree unit tests\n");
   TestRollup();
@@ -545,6 +634,9 @@ int main() {
   TestTopChildrenAndStats();
   TestOrphanTagging();
   TestLargeTreeRollup();
+  TestAllocCloudFlagsAndAddFlags();
+  TestSearchMaxMtime();
+  TestAgeHistogram();
   std::printf("\n결과: 통과 %d, 실패 %d\n", g_pass, g_fail);
   return g_fail == 0 ? 0 : 1;
 }

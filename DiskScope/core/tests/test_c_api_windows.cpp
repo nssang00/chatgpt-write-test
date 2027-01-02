@@ -80,6 +80,20 @@ int main() {
   CHECK_CONTAINS(ext, "not_ready");
   ds_free_buffer(ext);
 
+  // v3: 연령대 분포 / 읽기 실패 목록도 스캔 전에는 not_ready
+  char* age = ds_get_age_histogram(h, 0, 1767225600000ull);
+  CHECK_CONTAINS(age, "not_ready");
+  ds_free_buffer(age);
+  char* issues = ds_get_scan_issues(h, 0, 10);
+  CHECK_CONTAINS(issues, "not_ready");
+  ds_free_buffer(issues);
+  CHECK_CONTAINS(stats, "\"issues\":0");
+  DsSearchQuery qMax{};
+  qMax.maxMtimeMs = 1767225600000ull;
+  char* maxRes = ds_search(h, &qMax);
+  CHECK_CONTAINS(maxRes, "not_ready");
+  ds_free_buffer(maxRes);
+
   // 5) 잘못된 인자 검증
   char* search = ds_search(h, nullptr);
   CHECK_CONTAINS(search, "invalid_query");

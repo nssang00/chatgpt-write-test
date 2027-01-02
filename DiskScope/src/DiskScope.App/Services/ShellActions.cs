@@ -159,6 +159,12 @@ public static class ShellActions
         File.WriteAllText(filePath, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
     }
 
+    /// <summary>텍스트(CSV/JSON 등)를 UTF-8(BOM 없음)로 저장한다. CSV 문자열 자체에 \uFEFF 가 포함되어 있으면 그대로 보존된다.</summary>
+    public static void WriteTextFile(string filePath, string content)
+    {
+        File.WriteAllText(filePath, content ?? string.Empty, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+    }
+
     private static string Csv(string? value)
     {
         var v = value ?? string.Empty;

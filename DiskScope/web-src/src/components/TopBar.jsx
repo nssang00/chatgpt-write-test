@@ -1,12 +1,35 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { formatBytes, formatCount, formatSeconds, modeLabel } from '../format.js';
+import { SEARCH_HELP } from '../searchQuery.js';
 
 export default function TopBar({
   mode, isAdmin, volumes, volume, onVolumeChange, scanning, stats,
   search, onSearchChange, onSearchKeyDown, searchPath, onToggleSearchPath, onClearSearch, searchInputRef,
   onAdmin, onRescan,
+  sizeMode, onSizeMode, activeTotal,
+  issuesTotal, onShowIssues,
+  onExport, exportBusy,
 }) {
   const showAdmin = mode === 'native' && !isAdmin;
+  const [exportOpen, setExportOpen] = useState(false);
+  const menuRef = useRef(null);
+
+  useEffect(() => {
+    if (!exportOpen) return undefined;
+    const onDoc = (ev) => {
+      if (menuRef.current && !menuRef.current.contains(ev.target)) setExportOpen(false);
+    };
+    const onKey = (ev) => { if (ev.key === 'Escape') setExportOpen(false); };
+    document.addEventListener('mousedown', onDoc);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey); };
+  }, [exportOpen]);
+
+  const pickExport = (format) => {
+    setExportOpen(false);
+    if (onExport) onExport(format);
+  };
+
   return (
     <header className="topbar" id="topbar">
       <div className="brand">
@@ -51,16 +74,16 @@ export default function TopBar({
         </select>
       </div>
 
-      <div className="search-wrap">
+      <div className="search-wrap" title={SEARCH_HELP}>
         <span className="search-ico" aria-hidden="true">⌕</span>
         <input
           id="searchInput"
           ref={searchInputRef}
           type="text"
-          placeholder="파일·폴더 즉시 검색  (Ctrl+F)"
+          placeholder="검색: 이름 또는 >500MB  *.iso  ext:zip  age:180d  -Windows  (Ctrl+F)"
           autoComplete="off"
           spellCheck="false"
-          aria-label="즉시 검색"
+          aria-label="즉시 검색 (고급 문법 지원)"
           value={search}
           onChange={(e) => onSearchChange(e.target.value)}
           onKeyDown={onSearchKeyDown}
@@ -77,6 +100,23 @@ export default function TopBar({
         )}
       </div>
 
+      <div className="seg size-mode" role="group" aria-label="크기 기준 전환">
+        <button
+          type="button"
+          className={'seg-btn' + (sizeMode === 'logical' ? ' active' : '')}
+          data-size-mode="logical"
+          title="논리 크기 — 파일이 차지하는 이론상 크기"
+          onClick={() => onSizeMode('logical')}
+        >논리</button>
+        <button
+          type="button"
+          className={'seg-btn' + (sizeMode === 'alloc' ? ' active' : '')}
+          data-size-mode="alloc"
+          title="할당 크기(Size on Disk) — 실제 디스크 클러스터 점유 (스파스·클라우드 스텁 반영)"
+          onClick={() => onSizeMode('alloc')}
+        >할당</button>
+      </div>
+
       <div className="top-badges">
         <span className="badge" id="badgeTime" title={stats ? `${formatSeconds(stats.elapsedMs)} 동안 ${formatCount(stats.nodes)}개 노드 (${modeLabel(stats.mode)})` : '스캔 방식 · 소요 시간'}>
           {stats ? `⏱ ${formatSeconds(stats.elapsedMs)} · ${modeLabel(stats.mode)}` : '—'}
@@ -84,9 +124,38 @@ export default function TopBar({
         <span className="badge" id="badgeFiles" title={stats ? `폴더 ${formatCount(stats.dirs)}개 · 노드 ${formatCount(stats.nodes)}개` : '트리에 포함된 파일 수'}>
           {stats ? `파일 ${formatCount(stats.files)}` : '—'}
         </span>
-        <span className="badge badge-strong" id="badgeSize" title={stats ? `디스크 할당 ${formatBytes(stats.alloc)}` : '트리에 포함된 총 용량'}>
-          {stats ? `총 ${formatBytes(stats.logical)}` : '—'}
+        <span
+          className="badge badge-strong"
+          id="badgeSize"
+          title={stats ? `논리 ${formatBytes(stats.logical)} · 할당 ${formatBytes(stats.alloc)}` : '트리에 포함된 총 용량'}
+        >
+          {stats ? `${sizeMode === 'alloc' ? '할당' : '총'} ${formatBytes(activeTotal)}` : '—'}
         </span>
+        {issuesTotal > 0 && (
+          <button
+            type="button"
+            className="badge badge-warn"
+            id="issuesBadge"
+            title="권한 오류 등으로 건너뛴 폴더 목록 보기"
+            onClick={onShowIssues}
+          >⚠ 읽기 실패 {formatCount(issuesTotal)}개 · 상세 보기</button>
+        )}
+        <div className="menu-wrap" ref={menuRef}>
+          <button
+            type="button"
+            className="btn ghost"
+            id="exportBtn"
+            title="현재 보이는 목록을 파일로 저장"
+            onClick={() => setExportOpen((v) => !v)}
+            disabled={exportBusy}
+          >{exportBusy ? '내보내는 중…' : '⬇ 내보내기 ▾'}</button>
+          {exportOpen && (
+            <div className="menu-pop" id="exportMenu" role="menu">
+              <button type="button" role="menuitem" data-export="csv" onClick={() => pickExport('csv')}>CSV로 저장 (UTF-8 BOM)</button>
+              <button type="button" role="menuitem" data-export="json" onClick={() => pickExport('json')}>JSON으로 저장</button>
+            </div>
+          )}
+        </div>
         {showAdmin && (
           <button type="button" className="btn ghost" id="adminBtn" title="관리자 권한으로 다시 실행 ($MFT 직접 스캔)" onClick={onAdmin}>
             관리자 재실행

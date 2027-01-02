@@ -73,6 +73,13 @@ typedef void* DsHandle;
 #define DS_SEARCH_INCLUDE_SCOPE 0x0008u   /* scope 노드 자체도 결과에 포함 */
 #define DS_SEARCH_INCLUDE_PATH 0x0010u    /* 결과 항목에 "path" 필드 포함 */
 
+/* ---- 노드 flags 비트 (ds::NodeFlags 와 동일, NodeItem.flags / NodeInfo.flags) ---- */
+#define DS_FLAG_DIRECTORY 0x0001u
+#define DS_FLAG_HARDLINK_DUPLICATE 0x0010u /* 같은 파일의 추가 하드링크 — 크기 합산에서 제외됨 */
+#define DS_FLAG_SPARSE 0x0100u
+#define DS_FLAG_CLOUD_RECALL 0x0200u       /* OneDrive 등 온라인 전용 스텁 (재호출 시 다운로드) */
+#define DS_FLAG_OFFLINE 0x0400u            /* 오프라인 속성 */
+
 /* ---- 정렬 ---- */
 #define DS_SORT_SIZE_DESC 0u
 #define DS_SORT_NAME_ASC 1u
@@ -108,6 +115,7 @@ typedef struct DsSearchQuery {
   uint32_t offset;
   uint64_t minSize; /* logicalSize 하한 */
   uint64_t maxSize; /* 0 = 상한 없음 */
+  uint64_t maxMtimeMs; /* 0 = 제한 없음. 아니면 이 unix ms 이전에 수정된 항목만 (오래된 파일 필터) */
 } DsSearchQuery;
 
 /* ---- 수명 주기 ---- */
@@ -163,6 +171,16 @@ DS_API char* ds_get_treemap_slice(DsHandle h, uint32_t node, uint32_t maxDepth,
 
 /* 확장자 통계 Top-N: {"items":[{"ext":"mp4","size":N,"alloc":N,"count":N,"cat":N}]} */
 DS_API char* ds_get_extension_stats(DsHandle h, uint32_t topN);
+
+/* 연령대 분포 (QDirStat 식, scope 서브트리의 파일 수정 시각 기준):
+ * {"scope":N,"nowMs":N,"bounds":[30,90,180,365,730,1825],
+ *  "buckets":[{"label":"30일 이하","maxDays":30,"count":N,"logical":N,"alloc":N}, ... ,{"label":"5년 초과","maxDays":0,...}]} */
+DS_API char* ds_get_age_histogram(DsHandle h, uint32_t scope, uint64_t nowMs);
+
+/* 스캔 중 권한 오류 등으로 건너뛴 폴더/항목 목록 (최대 200개 저장, total 은 전체 수):
+ * {"total":N,"offset":N,"items":[{"path":"C:\\...","error":"access_denied","code":5}]}
+ * 스캔 미완료 시 {"total":0,"offset":0,"items":[],"error":"not_ready"} */
+DS_API char* ds_get_scan_issues(DsHandle h, uint32_t offset, uint32_t limit);
 
 /* ---- AppData 고아 폴더 태깅 ----
  * basePath(예: "C:\\Users\\me\\AppData\\Local") 직계 하위 폴더 중 names[] 와 일치(ASCII 대소문자

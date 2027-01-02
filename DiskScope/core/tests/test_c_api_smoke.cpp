@@ -49,6 +49,19 @@ int main() {
   CHECK(stats != nullptr && std::strstr(stats, "\"state\":4") != nullptr);
   ds_free_buffer(stats);
 
+  // v3: 스캔 실패 상태에서도 volume_stats 에 issues 필드가 있고, 새 조회는 not_ready 로 안전하게 거절
+  char* stats2 = ds_get_volume_stats(h);
+  CHECK(stats2 != nullptr && std::strstr(stats2, "\"issues\":0") != nullptr);
+  ds_free_buffer(stats2);
+  char* issues = ds_get_scan_issues(h, 0, 10);
+  CHECK(issues && std::strstr(issues, "not_ready") != nullptr);
+  ds_free_buffer(issues);
+  char* hist = ds_get_age_histogram(h, 0, 1767225600000ull);
+  CHECK(hist && std::strstr(hist, "not_ready") != nullptr);
+  ds_free_buffer(hist);
+  CHECK(ds_get_scan_issues(nullptr, 0, 10) == nullptr);
+  CHECK(ds_get_age_histogram(nullptr, 0, 1) == nullptr);
+
   char* err = ds_get_last_error(h);
   CHECK(err != nullptr && std::strlen(err) > 0);
   ds_free_buffer(err);

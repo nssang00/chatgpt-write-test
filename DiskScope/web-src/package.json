@@ -5,7 +5,8 @@
   "description": "DiskScope WebUI — React + esbuild (Baobab + DaisyDisk hybrid UX)",
   "type": "module",
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "test": "node --test test/"
   },
   "dependencies": {
     "@tanstack/react-table": "^8.21.3",

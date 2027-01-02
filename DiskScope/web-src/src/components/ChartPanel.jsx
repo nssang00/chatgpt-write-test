@@ -3,20 +3,21 @@ import ChartCanvas from './ChartCanvas.jsx';
 import { formatBytes, formatCount, formatPct, extColor } from '../format.js';
 
 export default function ChartPanel({
-  view, onView, slice, stats, extStats, highlightExt, onToggleExt,
+  view, onView, slice, stats, totalSize, sizeMode, extStats, highlightExt, onToggleExt,
   selectedKey, hoverKey, onHover, onChartClick, onChartDblClick, onCenterClick,
 }) {
   const hasKids = !!(slice && slice.children && slice.children.length && slice.size > 0);
   const emptyMsg = !slice ? '데이터가 없습니다' : (slice.size > 0 ? '이 폴더는 비어 있습니다' : '표시할 항목이 없습니다');
   let title = null;
   if (slice) {
-    const total = stats && stats.logical > 0 ? stats.logical : 0;
+    const total = totalSize != null ? totalSize : (stats && stats.logical > 0 ? stats.logical : 0);
     const share = total > 0 ? (slice.size / total) * 100 : 0;
     title = (
       <>
         <b>{slice.name}</b>
         <span className="dot-sep">·</span>
         <span className="vt-size">{formatBytes(slice.size)}</span>
+        <span className="vt-mode" title={sizeMode === 'alloc' ? '할당 크기(Size on Disk)' : '논리 크기'}>{sizeMode === 'alloc' ? '할당' : '논리'}</span>
         {share < 99.5 && <span className="vt-share"> · 전체의 {formatPct(share)}</span>}
         {slice.dir && <span className="vt-files"> · {formatCount(slice.files)}개 파일</span>}
       </>
@@ -69,7 +70,7 @@ export default function ChartPanel({
             type="button"
             className={'legend-item' + (highlightExt === it.ext ? ' active' : '')}
             data-ext={it.ext}
-            title={'.' + it.ext + ' · ' + formatCount(it.count) + '개 · ' + formatBytes(it.size) + ' — 클릭하면 강조'}
+            title={'.' + it.ext + ' · ' + formatCount(it.count) + '개 · ' + formatBytes(it.size) + (sizeMode === 'alloc' ? ' (할당)' : '') + ' — 클릭하면 강조'}
             onClick={() => onToggleExt(it.ext)}
           >
             <span className="dot" style={{ background: extColor(it.ext, it.cat | 0) }} />

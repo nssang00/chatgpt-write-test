@@ -344,6 +344,10 @@ RecKind ParseMftRecord(uint8_t* rec, uint32_t recSize, uint32_t sectorSize, Pars
   if (out.resident) out.nodeFlags |= kFlagResident;
   if (out.compressed) out.nodeFlags |= kFlagCompressed;
   if (out.sparse) out.nodeFlags |= kFlagSparse;
+  // 클라우드 온라인 전용 스텁( OneDrive 등 ): $FILE_NAME 속성의 RECALL_ON_DATA_ACCESS/RECALL_ON_OPEN/OFFLINE
+  if (out.fnFlags & 0x00001000u) out.nodeFlags |= kFlagOffline;
+  if (out.fnFlags & 0x00400000u) out.nodeFlags |= kFlagCloudRecall;
+  if (out.fnFlags & 0x00040000u) out.nodeFlags |= kFlagCloudRecall;
   return RecKind::kOk;
 }
 

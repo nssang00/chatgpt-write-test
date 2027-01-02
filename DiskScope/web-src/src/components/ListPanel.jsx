@@ -2,8 +2,9 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { useReactTable, getCoreRowModel, flexRender, createColumnHelper } from '@tanstack/react-table';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
-  colorForNode, extColor, formatBytes, formatCount, formatPct, PAL, SAFETY_INFO,
+  colorForNode, extColor, formatBytes, formatCount, formatPct, PAL,
 } from '../format.js';
+import { kindLabel } from '../snapshotDiff.js';
 
 const ROW_H = 36;
 const columnHelper = createColumnHelper();
@@ -24,6 +25,9 @@ function NameCell({ row, table }) {
   if (r.kind === 'group') color = r.orphan ? PAL.ORPHAN : PAL.APPDATA;
   else if (r.kind === 'path') color = r.safety === 'safe' ? '#3ddc97' : r.safety === 'data' ? '#4cc2ff' : '#f5b34a';
   else if (r.kind === 'ext') color = extColor(r.ext, r.cat | 0);
+  else if (r.kind === 'dupgroup') color = '#f5b34a';
+  else if (r.kind === 'dupfile') color = r.original ? '#3ddc97' : '#f5b34a';
+  else if (r.kind === 'diff') color = r.deltaKind === 'decrease' || r.deltaKind === 'removed' ? '#4cc2ff' : '#3ddc97';
   else if (r.node) color = colorForNode(r.node);
 
   const onCaretClick = (ev) => {
@@ -32,12 +36,16 @@ function NameCell({ row, table }) {
   };
   const onBasketClick = (ev) => {
     ev.stopPropagation();
-    if (r.kind === 'ext') return;
+    if (r.kind === 'ext' || r.kind === 'diff') return;
     m.onRowBasket(row.index);
+  };
+  const onDupGroupBasket = (ev) => {
+    ev.stopPropagation();
+    m.onDupGroupBasket(row.index);
   };
 
   return (
-    <div className={'name-cell' + (r.kind === 'path' ? ' is-path' : '') + (r.kind === 'group' ? ' is-group' : '')}>
+    <div className={'name-cell' + (r.kind === 'path' ? ' is-path' : '') + (r.kind === 'group' ? ' is-group' : '') + (r.kind === 'dupgroup' ? ' is-group' : '')}>
       <span
         className={'caret' + (hasCaret ? (caretOpen ? ' open' : '') : ' none')}
         onClick={hasCaret ? onCaretClick : undefined}
@@ -45,7 +53,7 @@ function NameCell({ row, table }) {
         title={hasCaret ? (r.kind === 'group' ? '경로 펼치기/접기' : '이 폴더로 들어가기') : undefined}
       >{hasCaret ? '▸' : ''}</span>
       <Dot color={color} />
-      <span className="rname" title={r.title || r.name}>{r.name}</span>
+      <span className="rname" title={r.title || r.path || r.name}>{r.name}</span>
       {r.kind === 'group' && r.orphan && <span className="badge-orphan">고아</span>}
       {r.kind === 'group' && r.confidence && (
         <span className={'badge-conf ' + r.confidence}>
@@ -53,9 +61,32 @@ function NameCell({ row, table }) {
         </span>
       )}
       {r.kind === 'node' && !!(r.node.cat & 1024) && <span className="badge-orphan">고아</span>}
+      {r.kind === 'diff' && <span className={'badge-delta ' + r.deltaKind}>{kindLabel(r.deltaKind)}</span>}
+      {r.kind === 'dupfile' && r.original && <span className="badge-orig">원본</span>}
+      {r.kind === 'dupfile' && !r.original && <span className="badge-copy">중복</span>}
+      {r.cloud && <span className="badge-cloud" title="클라우드 온라인 전용 스텁 — 로컬 할당 0, 열 때 다운로드">☁ 클라우드</span>}
+      {r.sparse && <span className="badge-sparse" title="스파스 파일 — 할당 크기가 논리 크기보다 작음">스파스</span>}
+      {r.hardlinkDup && <span className="badge-hardlink" title="같은 파일의 추가 하드링크 — 크기 합산 제외">하드링크 중복</span>}
+      {r.hint && (r.kind === 'node' || r.kind === 'dupfile') && (
+        <span className={'hint-badge ' + (r.hint.tone || r.hint.level)} title={r.hint.text}>{r.hint.label}</span>
+      )}
       {r.sub && <span className="rsub" title={r.sub}>{r.sub}</span>}
-      <span className="flex-spacer" />
-      {r.kind !== 'ext' && (
+      {r.kind !== 'diff' && r.kind !== 'dupgroup' && r.kind !== 'dupfile' && <span className="flex-spacer" />}
+      {r.kind === 'dupgroup' && (
+        <>
+          <span className="flex-spacer" />
+          <span className="dup-group-recover" title="중복 사본을 모두 정리하면 확보되는 용량">회수 {formatBytes(r.wasted)}</span>
+          <button
+            type="button"
+            className="btn tiny dup-basket-all"
+            title="원본 1개를 남기고 나머지 중복 사본을 모두 바구니에 담기"
+            onClick={onDupGroupBasket}
+            tabIndex={-1}
+          >원본 남기고 담기</button>
+        </>
+      )}
+      {r.kind === 'dupfile' && <span className="flex-spacer" />}
+      {r.kind !== 'ext' && r.kind !== 'diff' && r.kind !== 'dupgroup' && (
         <button
           type="button"
           className={'basket-btn' + (inBasket ? ' in' : '')}
@@ -75,6 +106,8 @@ function PctCell({ row }) {
   if (r.kind === 'ext') color = extColor(r.ext, r.cat | 0);
   else if (r.kind === 'path') color = r.safety === 'safe' ? '#3ddc97' : r.safety === 'data' ? '#4cc2ff' : '#f5b34a';
   else if (r.kind === 'node' && r.node) color = colorForNode(r.node);
+  else if (r.kind === 'dupgroup') color = '#f5b34a';
+  else if (r.kind === 'diff') color = r.deltaKind === 'decrease' || r.deltaKind === 'removed' ? '#4cc2ff' : '#3ddc97';
   const w = Math.max(0, Math.min(100, r.pct || 0));
   return (
     <div className="pct-cell">
@@ -85,13 +118,25 @@ function PctCell({ row }) {
 }
 
 function SizeCell({ row }) {
-  return <span className="size-txt">{formatBytes(row.original.size)}</span>;
+  const r = row.original;
+  if (r.kind === 'diff') {
+    return (
+      <span
+        className={'size-txt delta ' + r.deltaKind}
+        title={formatBytes(r.prevSize) + ' → ' + formatBytes(r.currentSize)}
+      >{r.deltaText}</span>
+    );
+  }
+  return <span className="size-txt">{formatBytes(r.size)}</span>;
 }
 
 function FilesCell({ row }) {
   const r = row.original;
+  if (r.filesText != null) return <span className="count-txt dim">{r.filesText}</span>;
   if (r.kind === 'ext') return <span className="count-txt">{formatCount(r.files)}개</span>;
   if (r.kind === 'group') return <span className="count-txt">{formatCount(r.files)}개 경로</span>;
+  if (r.kind === 'dupgroup') return <span className="count-txt">{formatCount(r.files)}개 파일</span>;
+  if (r.kind === 'diff') return <span className="count-txt dim">{kindLabel(r.deltaKind)}</span>;
   if (r.kind === 'path') return <span className="count-txt">—</span>;
   if (r.node && r.node.dir) return <span className="count-txt">{formatCount(r.files || 0)}개</span>;
   return <span className="count-txt dim">—</span>;
@@ -107,22 +152,26 @@ const COLUMNS = [
 const TABS = [
   { id: 'tree', label: '폴더 트리' },
   { id: 'big', label: '큰 파일' },
+  { id: 'old', label: '오래된 파일' },
+  { id: 'dup', label: '중복' },
+  { id: 'diff', label: '스냅샷' },
   { id: 'appdata', label: '앱(AppData)' },
   { id: 'ext', label: '확장자' },
 ];
 
 export default function ListPanel({
-  rows, tab, onTab, appdataCount, listInfo, loading,
+  rows, tab, onTab, appdataCount, dupCount, listInfo, loading,
   sorting, onSortingChange,
   focusIndex, selectedKey, hoverKey, basketKeys,
-  onRowClick, onRowDblClick, onRowHover, onRowBasket, onCaretClick,
+  onRowClick, onRowDblClick, onRowHover, onRowBasket, onCaretClick, onDupGroupBasket,
+  extras,
 }) {
   const parentRef = useRef(null);
 
   const meta = useMemo(() => ({
     basketKeys, selectedKey, hoverKey, focusIndex,
-    onRowBasket, onCaretClick,
-  }), [basketKeys, selectedKey, hoverKey, focusIndex, onRowBasket, onCaretClick]);
+    onRowBasket, onCaretClick, onDupGroupBasket,
+  }), [basketKeys, selectedKey, hoverKey, focusIndex, onRowBasket, onCaretClick, onDupGroupBasket]);
 
   const table = useReactTable({
     data: rows,
@@ -168,23 +217,27 @@ export default function ListPanel({
             >
               {t.label}
               {t.id === 'appdata' && appdataCount > 0 && <span className="tab-count">{appdataCount}</span>}
+              {t.id === 'dup' && dupCount > 0 && <span className="tab-count warn">{dupCount}</span>}
             </button>
           ))}
         </div>
         <div className="list-info" id="listInfo">{listInfo}</div>
       </div>
 
+      {extras}
+
       <div className="table-head ds-table" role="row">
         {headers.map((header) => {
           const sorted = header.column.getIsSorted();
+          const label = header.column.id === 'size' && tab === 'diff' ? '증감' : null;
           return (
             <div
               key={header.id}
               className={'th col-' + header.column.id + (header.column.getCanSort() ? ' sortable' : '') + (sorted ? ' sorted' : '')}
               onClick={header.column.getToggleSortingHandler()}
-              title={header.column.id === 'name' ? '이름순 정렬' : header.column.id === 'pct' ? '비율순 정렬' : header.column.id === 'size' ? '크기순 정렬' : '파일 수순 정렬'}
+              title={header.column.id === 'name' ? '이름순 정렬' : header.column.id === 'pct' ? '비율순 정렬' : header.column.id === 'size' ? (tab === 'diff' ? '증감 큰 순 정렬' : '크기순 정렬') : '파일 수순 정렬'}
             >
-              <span>{flexRender(header.column.columnDef.header, header.getContext())}</span>
+              <span>{label || flexRender(header.column.columnDef.header, header.getContext())}</span>
               <span className="sort-ind">{sorted === 'asc' ? '▲' : sorted === 'desc' ? '▼' : ''}</span>
             </div>
           );

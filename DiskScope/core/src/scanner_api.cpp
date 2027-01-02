@@ -45,6 +45,9 @@ static_assert(ds::kSearchIncludeDirs == DS_SEARCH_INCLUDE_DIRS, "search flag mis
 static_assert(ds::kSearchMatchPath == DS_SEARCH_MATCH_PATH, "search flag mismatch");
 static_assert(ds::kSearchIncludeScopeRoot == DS_SEARCH_INCLUDE_SCOPE, "search flag mismatch");
 static_assert(ds::kSearchIncludePath == DS_SEARCH_INCLUDE_PATH, "search flag mismatch");
+static_assert(ds::kFlagCloudRecall == DS_FLAG_CLOUD_RECALL, "node flag mismatch");
+static_assert(ds::kFlagOffline == DS_FLAG_OFFLINE, "node flag mismatch");
+static_assert(ds::kFlagHardlinkDuplicate == DS_FLAG_HARDLINK_DUPLICATE, "node flag mismatch");
 
 namespace {
 
@@ -171,6 +174,8 @@ struct ScannerSession {
   std::string mode;
   std::string lastError;
   std::string currentPath;
+  std::vector<ds::ScanIssue> issues;  // 스캔 중 건너뛴 폴더 (최대 200)
+  uint64_t issueTotal = 0;
   bool hasCurrentPath = false;
   bool finalized = false;
   uint64_t totalBytes = 0;
@@ -217,6 +222,12 @@ void WorkerMain(ScannerSession* s, std::string volume, uint32_t flags, uint32_t 
       s->freeBytes = res.freeBytes;
       s->clusterSize = res.clusterSize;
       s->elapsedMs = res.elapsedMs;
+    }
+
+    {
+      std::lock_guard<std::mutex> lk(s->metaMtx);
+      s->issues = res.issues;
+      s->issueTotal = res.issueTotal != 0 ? res.issueTotal : res.issues.size();
     }
 
     if (res.ok) {
@@ -413,6 +424,8 @@ DS_API int32_t ds_scan_start(DsHandle h, const char* volumeUtf8, DsScanOptions o
     s->elapsedMs = 0;
     s->currentPath.clear();
     s->hasCurrentPath = false;
+    s->issues.clear();
+    s->issueTotal = 0;
   }
   ResetCounters(s);
   s->cancel.store(false);
@@ -534,6 +547,8 @@ DS_API char* ds_get_volume_stats(DsHandle h) {
       out += ",\"alloc\":";
       out += std::to_string(root.allocSize);
     }
+    out += ",\"issues\":";
+    out += std::to_string(s->issueTotal);
     out += ",\"state\":";
     out += std::to_string(s->state.load());
     out.push_back('}');
@@ -657,6 +672,7 @@ DS_API char* ds_search(DsHandle h, const DsSearchQuery* q) {
   sq.categoryMask = q->categoryMask;
   sq.minSize = q->minSize;
   sq.maxSize = q->maxSize;
+  sq.maxMtimeMs = q->maxMtimeMs;
   sq.scope = q->scope;
   sq.flags = q->flags;
   sq.sortMode = q->sortMode;
@@ -747,6 +763,79 @@ DS_API char* ds_get_extension_stats(DsHandle h, uint32_t topN) {
     out += std::to_string(rows[i].count);
     out += ",\"cat\":";
     out += std::to_string(rows[i].cat);
+    out.push_back('}');
+  }
+  out += "]}";
+  return DupToMalloc(out);
+}
+
+DS_API char* ds_get_age_histogram(DsHandle h, uint32_t scope, uint64_t nowMs) {
+  ScannerSession* s = AsSession(h);
+  if (!s) return nullptr;
+  if (s->state.load() != DS_STATE_COMPLETED) {
+    return DupToMalloc("{\"error\":\"not_ready\",\"buckets\":[]}");
+  }
+  const FlatTree& t = s->tree;
+  if (t.Empty()) return DupToMalloc("{\"error\":\"empty\",\"buckets\":[]}");
+  static const uint32_t kBounds[] = {30, 90, 180, 365, 730, 1825};
+  static const char* const kLabels[] = {"1개월 미만", "1~3개월", "3~6개월", "6~12개월",
+                                        "1~2년",     "2~5년",    "5년 초과"};
+  constexpr size_t kBoundCount = sizeof(kBounds) / sizeof(kBounds[0]);
+  const std::vector<ds::AgeBucket> buckets = t.AgeHistogram(scope, nowMs, kBounds, kBoundCount);
+  std::string out = "{\"scope\":";
+  out += std::to_string(scope);
+  out += ",\"nowMs\":";
+  out += std::to_string(nowMs);
+  out += ",\"bounds\":[";
+  for (size_t i = 0; i < kBoundCount; ++i) {
+    if (i) out.push_back(',');
+    out += std::to_string(kBounds[i]);
+  }
+  out += "],\"buckets\":[";
+  for (size_t i = 0; i < buckets.size(); ++i) {
+    if (i) out.push_back(',');
+    out += "{\"label\":";
+    AppendEscaped(out, i < kBoundCount ? kLabels[i] : kLabels[kBoundCount]);
+    out += ",\"maxDays\":";
+    out += std::to_string(i < kBoundCount ? kBounds[i] : 0u);
+    out += ",\"count\":";
+    out += std::to_string(buckets[i].count);
+    out += ",\"logical\":";
+    out += std::to_string(buckets[i].logical);
+    out += ",\"alloc\":";
+    out += std::to_string(buckets[i].alloc);
+    out.push_back('}');
+  }
+  out += "]}";
+  return DupToMalloc(out);
+}
+
+DS_API char* ds_get_scan_issues(DsHandle h, uint32_t offset, uint32_t limit) {
+  ScannerSession* s = AsSession(h);
+  if (!s) return nullptr;
+  if (s->state.load() != DS_STATE_COMPLETED) {
+    return DupToMalloc("{\"total\":0,\"offset\":0,\"items\":[],\"error\":\"not_ready\"}");
+  }
+  std::lock_guard<std::mutex> lk(s->metaMtx);
+  const uint64_t total = s->issueTotal;
+  const uint64_t stored = static_cast<uint64_t>(s->issues.size());
+  const uint64_t start = offset < stored ? offset : stored;
+  uint64_t end = limit == 0 ? stored : start + limit;
+  if (end > stored) end = stored;
+  std::string out = "{\"total\":";
+  out += std::to_string(total);
+  out += ",\"offset\":";
+  out += std::to_string(start);
+  out += ",\"items\":[";
+  for (uint64_t i = start; i < end; ++i) {
+    if (i > start) out.push_back(',');
+    const ds::ScanIssue& it = s->issues[static_cast<size_t>(i)];
+    out += "{\"path\":";
+    AppendEscaped(out, it.path);
+    out += ",\"error\":";
+    AppendEscaped(out, it.error);
+    out += ",\"code\":";
+    out += std::to_string(it.code);
     out.push_back('}');
   }
   out += "]}";

@@ -29,6 +29,8 @@ public partial class MainWindow : Window
 
     private NativeScanner? _scanner;
     private AppDataMapper? _mapper;
+    private readonly SnapshotStore _snapshots = new();
+    private bool _dupBusy;
     private DispatcherTimer? _progressTimer;
     private bool _scanning;
     private string _volume = "C:";
@@ -303,6 +305,7 @@ public partial class MainWindow : Window
             case "scanStart":
             {
                 if (_scanner == null) { RespondError(id, "ScannerCore.dll 을 사용할 수 없습니다."); return; }
+                if (_dupBusy) { RespondError(id, "중복 탐지가 끝난 뒤 다시 스캔해 주세요."); return; }
                 _volume = NormalizeVolume(GetStr(p, "volume", "C:"));
                 _appDataMapCacheJson = null;
                 var rc = _scanner.ScanStart(_volume, NativeScanner.DS_SCAN_FLAG_ALLOW_MFT, 0);
@@ -350,7 +353,8 @@ public partial class MainWindow : Window
                 var offset = (uint)GetLong(p, "offset", 0);
                 var minSize = (ulong)Math.Max(0, GetLong(p, "minSize", 0));
                 var maxSize = (ulong)Math.Max(0, GetLong(p, "maxSize", 0));
-                Respond(id, _scanner.SearchJson(substring, extension, categoryMask, scope, flags, sortMode, maxResults, offset, minSize, maxSize));
+                var maxMtime = (ulong)Math.Max(0, GetLong(p, "maxMtime", 0));
+                Respond(id, _scanner.SearchJson(substring, extension, categoryMask, scope, flags, sortMode, maxResults, offset, minSize, maxSize, maxMtime));
                 return;
             }
 
@@ -369,6 +373,115 @@ public partial class MainWindow : Window
             {
                 if (_scanner == null) { Respond(id, "null"); return; }
                 Respond(id, _scanner.GetExtensionStatsJson((uint)GetLong(p, "topN", 12)));
+                return;
+            }
+
+            case "getScanIssues":
+            {
+                if (_scanner == null) { Respond(id, "{\"total\":0,\"offset\":0,\"items\":[]}"); return; }
+                Respond(id, _scanner.GetScanIssuesJson((uint)GetLong(p, "offset", 0), (uint)GetLong(p, "limit", 200)));
+                return;
+            }
+
+            case "getAgeHistogram":
+            {
+                if (_scanner == null) { Respond(id, "{\"error\":\"no_scanner\",\"buckets\":[]}"); return; }
+                Respond(id, _scanner.GetAgeHistogramJson((uint)GetLong(p, "scope", 0), (ulong)Math.Max(0, GetLong(p, "nowMs", 0))));
+                return;
+            }
+
+            case "listSnapshots":
+                Respond(id, _snapshots.ListJson());
+                return;
+
+            case "saveSnapshot":
+            {
+                if (p.ValueKind == JsonValueKind.Object && p.TryGetProperty("snapshot", out var snapEl) && snapEl.ValueKind == JsonValueKind.Object)
+                    Respond(id, _snapshots.SaveJson(snapEl));
+                else
+                    RespondError(id, "스냅샷 데이터가 없습니다.");
+                return;
+            }
+
+            case "loadSnapshot":
+                Respond(id, _snapshots.LoadJson(GetStr(p, "id", string.Empty)));
+                return;
+
+            case "deleteSnapshot":
+                Respond(id, _snapshots.DeleteJson(GetStr(p, "id", string.Empty)));
+                return;
+
+            case "findDuplicates":
+            {
+                if (_scanner == null) { RespondError(id, "ScannerCore.dll 을 사용할 수 없습니다."); return; }
+                if (_dupBusy) { RespondError(id, "이미 중복 탐지가 진행 중입니다."); return; }
+                _dupBusy = true;
+                var minSize = Math.Max(0, GetLong(p, "minSize", 1024 * 1024));
+                string candidatesJson;
+                try
+                {
+                    candidatesJson = DuplicateFinder.SearchCandidatesJson(_scanner, minSize);
+                }
+                catch (Exception ex)
+                {
+                    _dupBusy = false;
+                    RespondError(id, "중복 후보를 불러오지 못했습니다: " + ex.Message);
+                    return;
+                }
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var json = await DuplicateFinder.FindDuplicatesJsonAsync(candidatesJson, minSize).ConfigureAwait(false);
+                        Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            _dupBusy = false;
+                            Respond(id, json);
+                        }));
+                    }
+                    catch (Exception ex)
+                    {
+                        Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            _dupBusy = false;
+                            RespondError(id, "중복 탐지 실패: " + ex.Message);
+                        }));
+                    }
+                });
+                return;
+            }
+
+            case "saveExport":
+            {
+                var format = GetStr(p, "format", "csv").ToLowerInvariant();
+                var content = GetStr(p, "content", string.Empty);
+                var isJson = format == "json";
+                var suggested = GetStr(p, "fileName", string.Empty);
+                if (string.IsNullOrWhiteSpace(suggested))
+                    suggested = "DiskScope-export-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + (isJson ? ".json" : ".csv");
+                var dlg = new SaveFileDialog
+                {
+                    Title = isJson ? "JSON로 내보내기" : "CSV로 내보내기",
+                    Filter = isJson ? "JSON 파일 (*.json)|*.json" : "CSV 파일 (*.csv)|*.csv",
+                    DefaultExt = isJson ? ".json" : ".csv",
+                    FileName = suggested,
+                    AddExtension = true,
+                    OverwritePrompt = true
+                };
+                if (dlg.ShowDialog(this) != true)
+                {
+                    Respond(id, "{\"ok\":false,\"canceled\":true}");
+                    return;
+                }
+                try
+                {
+                    ShellActions.WriteTextFile(dlg.FileName, content);
+                    Respond(id, JsonSerializer.Serialize(new { ok = true, format, path = dlg.FileName, size = content.Length }, JsonOpts));
+                }
+                catch (Exception ex)
+                {
+                    Respond(id, JsonSerializer.Serialize(new { ok = false, error = ex.Message }, JsonOpts));
+                }
                 return;
             }
 

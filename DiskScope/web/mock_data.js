@@ -13,6 +13,8 @@
   const KB = 1024;
 
   const CAT = { INSTALLER: 1, TEMP: 2, DEV: 4, APPDATA: 8, SYSTEM: 16, MEDIA: 32, ARCHIVE: 64, DISKIMAGE: 128, DOCUMENT: 256, DEVB: 512, ORPHAN: 1024 };
+  const FLAGS = { HARDLINK_DUP: 0x0010, SPARSE: 0x0100, CLOUD_RECALL: 0x0200, OFFLINE: 0x0400 };
+  const DAY_MS = 86400000;
   const DEV = CAT.DEV | CAT.TEMP;
 
   // ── core/flat_tree.cpp 의 DirRules 와 동일한 이름 규칙 ──
@@ -62,7 +64,27 @@
     if (extra) Object.assign(d, extra);
     return d;
   }
-  function File(name, size) { return { name: name, size: Math.max(1, Math.round(size)) }; }
+  function File(name, size, extra) {
+    const f = { name: name, size: Math.max(1, Math.round(size)) };
+    if (extra) Object.assign(f, extra);
+    return f;
+  }
+  function hash64(str) {
+    let h1 = 2166136261, h2 = 0x9e3779b9;
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      h1 ^= c; h1 = Math.imul(h1, 16777619);
+      h2 = Math.imul(h2 ^ c, 0x85ebca6b); h2 ^= h2 >>> 13;
+    }
+    let out = '';
+    let a = h1 >>> 0, b = h2 >>> 0, c3 = (h1 ^ h2) >>> 0, d = (h1 + h2) >>> 0;
+    for (let r = 0; r < 4; r++) {
+      for (const x of [a, b, c3, d]) out += (x >>> 0).toString(16).padStart(8, '0');
+      a = Math.imul(a ^ b, 0x01000193) >>> 0; b = Math.imul(b ^ c3, 0x9e3779b1) >>> 0;
+      c3 = Math.imul(c3 ^ d, 0x85ebca6b) >>> 0; d = Math.imul(d ^ a, 0xc2b2ae35) >>> 0;
+    }
+    return out.slice(0, 64);
+  }
 
   // dir.children 에 count 개 파일을 total 바이트가 되도록 분배해 추가
   function spread(dir, count, totalBytes, exts, prefix, r) {
@@ -77,7 +99,8 @@
       remaining -= sz;
       const ext = exts[i % exts.length];
       const nm = (prefix || 'file') + '_' + String(i + 1).padStart(4, '0') + (ext ? '.' + ext : '');
-      dir.children.push({ name: nm, size: sz, mtime: mtime(r) });
+      const ageDays = r() < 0.16 ? 365 + r() * 1600 : r() * 300;
+      dir.children.push({ name: nm, size: sz, mtime: Math.round(NOW - ageDays * DAY_MS) });
     }
     return dir;
   }
@@ -148,6 +171,7 @@
     // ---- ProgramData ----
     const pdDocker = Dir('Docker'); spread(pdDocker, 25, 2.2 * GB, ['bin', 'dat', 'log'], 'dockerdata', r);
     const pdPkgCache = Dir('Package Cache'); spread(pdPkgCache, 60, 2.9 * GB, ['cab', 'msi', 'exe'], 'vcache', r);
+    pdPkgCache.children.push(File('Docker Desktop Installer.exe', 0.6 * GB, { cid: 'docker-installer' }));
     const pdNvidia = Dir('NVIDIA Corporation'); spread(pdNvidia, 16, 0.8 * GB, ['exe', 'dll', 'bin'], 'nvdata', r);
     const pdDefender = Dir('Microsoft', [spread(Dir('Windows Defender'), 20, 0.9 * GB, ['bin', 'dat', 'dll'], 'defender', r)]);
     const pdRiot = Dir('Riot Games'); spread(pdRiot, 10, 0.3 * GB, ['pak', 'dat'], 'riotdata', r);
@@ -297,31 +321,38 @@
 
     const dlInstallers = Dir('Installers');
     dlInstallers.children.push(
-      File('Docker Desktop Installer.exe', 0.6 * GB), File('Adobe_Photoshop_2026.msi', 2.9 * GB),
-      File('IntelliJ_IDEA_2026.1.exe', 1.1 * GB), File('SteamSetup.exe', 18 * MB),
+      File('Docker Desktop Installer.exe', 0.6 * GB, { cid: 'docker-installer' }), File('Adobe_Photoshop_2026.msi', 2.9 * GB),
+      File('IntelliJ_IDEA_2026.1.exe', 1.1 * GB), File('SteamSetup.exe', 18 * MB, { cid: 'steam-setup' }),
       File('NodeJS_22.14_x64.msi', 32 * MB), File('JetBrains_Toolbox.exe', 140 * MB),
       File('VSCodeUserSetup-x64.exe', 108 * MB), File('RiotClientInstaller.exe', 24 * MB)
     );
     spread(dlInstallers, 6, 2.88 * GB, ['exe', 'msi', 'msix'], 'installer', r);
     const dlArchives = Dir('Archives');
-    dlArchives.children.push(File('backup_2026.zip', 3.2 * GB), File('photos_2025.7z', 1.8 * GB));
+    dlArchives.children.push(File('backup_2026.zip', 3.2 * GB, { cid: 'backup-2026' }), File('photos_2025.7z', 1.8 * GB));
+    dlArchives.children.push(File('Win11_24H2_Korean (1).iso', 5.6 * GB, { cid: 'win11-iso' }));
     spread(dlArchives, 8, 1.9 * GB, ['zip', 'rar', '7z'], 'archive', r);
     const dlIso = Dir('ISO');
-    dlIso.children.push(File('Win11_24H2_Korean.iso', 5.6 * GB), File('memtest86.iso', 30 * MB), File('ubuntu-22.04-mini.iso', 170 * MB));
+    dlIso.children.push(File('Win11_24H2_Korean.iso', 5.6 * GB, { cid: 'win11-iso' }), File('memtest86.iso', 30 * MB), File('ubuntu-22.04-mini.iso', 170 * MB));
     const dlVideos = Dir('Videos');
-    dlVideos.children.push(File('vacation_jeju_4k.mp4', 1.4 * GB), File('kids_recital_2026.mp4', 0.6 * GB), File('plane_spotting.mp4', 0.4 * GB));
+    dlVideos.children.push(File('vacation_jeju_4k.mp4', 1.4 * GB, { cid: 'jeju-4k' }), File('kids_recital_2026.mp4', 0.6 * GB), File('plane_spotting.mp4', 0.4 * GB));
     const dlFiles = spread(Dir('Files'), 22, 0.7 * GB, ['pdf', 'docx', 'xlsx', 'hwp', 'zip'], 'download', r);
+    dlFiles.children.push(File('backup_2026 (copy).zip', 3.2 * GB, { cid: 'backup-2026' }), File('SteamSetup (1).exe', 18 * MB, { cid: 'steam-setup' }));
     const downloads = Dir('Downloads', [dlInstallers, dlArchives, dlIso, dlVideos, dlFiles]);
 
+    const videosRecordings = spread(Dir('Recordings'), 9, 3.2 * GB, ['mp4', 'mov'], 'rec', r);
+    videosRecordings.children.push(File('vacation_jeju_4k_copy.mp4', 1.4 * GB, { cid: 'jeju-4k' }));
     const videos = Dir('Videos', [
       spread(Dir('Movies'), 12, 26.3 * GB, ['mkv', 'mp4', 'mp4'], 'movie', r),
       spread(Dir('Series'), 24, 8.9 * GB, ['mp4', 'mkv'], 'episode', r),
-      spread(Dir('Recordings'), 9, 3.2 * GB, ['mp4', 'mov'], 'rec', r)
+      videosRecordings
     ]);
-    const pictures = Dir('Pictures', [
-      spread(Dir('2026'), 320, 3.4 * GB, ['jpg', 'jpg', 'png'], 'IMG_2026', r),
+    const pics2026 = spread(Dir('2026'), 320, 3.4 * GB, ['jpg', 'jpg', 'png'], 'IMG_2026', r);
+    pics2026.children.push(File('IMG_2026_family_trip.jpg', 18 * MB, { cid: 'family-trip-jpg' }));
+    const picShots = spread(Dir('Screenshots'), 140, 0.5 * GB, ['png'], 'Screenshot', r);
+    picShots.children.push(File('IMG_2026_family_trip.jpg', 18 * MB, { cid: 'family-trip-jpg' }));
+    const pictures = Dir('Pictures', [pics2026,
       spread(Dir('2025'), 280, 2.9 * GB, ['jpg', 'heic', 'jpg'], 'IMG_2025', r),
-      spread(Dir('Screenshots'), 140, 0.5 * GB, ['png'], 'Screenshot', r)
+      picShots
     ]);
     const desktop = spread(Dir('Desktop'), 30, 0.6 * GB, ['lnk', 'docx', 'pdf', 'png', 'zip'], 'desk', r);
 
@@ -347,8 +378,17 @@
       spread(Dir('ml-notes'), 40, 0.7 * GB, ['ipynb', 'csv', 'py'], 'ml', r)
     ])]);
 
+    const oneDrive = Dir('OneDrive', [
+      File('cloud_photos_2025.zip', 4.2 * GB, { cloud: true }),
+      File('video_project_backup.prproj', 1.8 * GB, { cloud: true }),
+      Dir('Documents', [
+        File('contract_2026.pdf', 120 * MB, { cloud: true }),
+        File('meeting_notes.docx', 8 * MB, { cloud: true }),
+        File('product_demo_4k.mp4', 2.6 * GB, { cloud: true })
+      ])
+    ]);
     const home = Dir('mingyun', [
-      appData, docs, downloads, videos, pictures, desktop,
+      appData, docs, downloads, videos, pictures, desktop, oneDrive,
       gradle, cargo, nuget, npmHome, vscodeExt, m2, projects, source,
       File('NTUSER.DAT', 48 * MB), File('.gitconfig', 2 * KB), File('.bash_history', 64 * KB)
     ]);
@@ -407,7 +447,8 @@
       spread(Dir('Torrents'), 8, 22 * GB, ['mkv', 'iso', 'zip'], 'torrent', r)
     ]);
     const vm = Dir('VM', [
-      File('Ubuntu_Dev.vhdx', 90 * GB), File('Win11_Test.vhdx', 30 * GB),
+      File('Ubuntu_Dev.vhdx', 90 * GB, { sparse: true, allocFrac: 0.12 }),
+      File('Win11_Test.vhdx', 30 * GB, { sparse: true, allocFrac: 0.35 }),
       spread(Dir('Snapshots'), 6, 4 * GB, ['bin', 'vmsn'], 'snap', r)
     ]);
     return Dir('D:', [games, media, backup, downloads, vm]);
@@ -447,12 +488,21 @@
       node.path = depth === 0 ? node.name : (parentPath + '\\' + node.name);
       node.depth = depth;
       node.flags = node.dir ? 1 : 0;  // 1 = kFlagDirectory
+      if (node.cloud) node.flags |= FLAGS.CLOUD_RECALL;
+      if (node.sparse) node.flags |= FLAGS.SPARSE;
       if (node.dir) {
         node.ext = '';
       } else {
         const dot = node.name.lastIndexOf('.');
         node.ext = (dot > 0 && dot < node.name.length - 1 && node.name.length - dot - 1 <= 16) ? node.name.slice(dot + 1).toLowerCase() : '';
-        node.alloc = Math.ceil(node.size / 4096) * 4096;
+        if (node.cloud) {
+          node.alloc = 0;  // 온라인 전용 스텁 — 로컬 할당 없음
+        } else if (node.sparse) {
+          const frac = node.allocFrac || 0.1;
+          node.alloc = Math.max(4096, Math.ceil((node.size * frac) / 4096) * 4096);
+        } else {
+          node.alloc = Math.ceil(node.size / 4096) * 4096;
+        }
         node.files = 0; node.childCount = 0;
       }
       // 부모 카테고리는 이미 계산되어 있으므로 자식 순회 전에 분류한다
@@ -465,7 +515,16 @@
         }
         node.size = size; node.alloc = alloc; node.files = files; node.childCount = node.children.length;
       }
-      if (!node.mtime) node.mtime = NOW - 30 * 86400000;
+      if (!node.mtime) {
+        if (node.dir) {
+          node.mtime = NOW - 30 * DAY_MS;
+        } else {
+          // 명시 파일도 결정적이고 다양한 연령(20일~약 4년)을 갖도록
+          let h = 0;
+          for (let k = 0; k < node.name.length; k++) h = (Math.imul(h, 31) + node.name.charCodeAt(k)) >>> 0;
+          node.mtime = NOW - (20 + (h % 1400)) * DAY_MS;
+        }
+      }
       pathIndex.set(node.path.toLowerCase(), node);
     })(root, null, 0, '');
 
@@ -593,6 +652,8 @@
       this._scan = null;
       this._moveQueue = [];
       this._appdataCache = null;
+      this._issues = null;
+      this._sampleSnapshots = null;
     }
 
     _tree(vol) {
@@ -625,6 +686,16 @@
       const tree = this._tree(v);
       this.state = 1;
       this._appdataCache = null;
+      this._issues = {
+        total: v === 'C:' ? 3 : 1,
+        items: v === 'C:'
+          ? [
+              { path: 'C:\\System Volume Information', error: 'access_denied', code: 5 },
+              { path: 'C:\\$Recycle.Bin\\S-1-5-21-3174862052-1967345317-2846510233-1001', error: 'access_denied', code: 5 },
+              { path: 'C:\\Users\\Default\\AppData\\Local\\Microsoft\\Windows\\WebCache', error: 'access_denied', code: 5 }
+            ]
+          : [{ path: 'D:\\System Volume Information', error: 'access_denied', code: 5 }]
+      };
       const totalNodes = tree.nodes.length;
       const totalBytes = tree.root.size;
       const dur = 1500;
@@ -678,6 +749,7 @@
         total: vol ? vol.total : 0, free: vol ? vol.free : 0, cluster: 4096,
         elapsedMs: this.elapsedMs || 1480, nodes: tree.nodes.length, files: tree.root.files,
         dirs: Math.max(0, dirs - 1), logical: tree.root.size, alloc: tree.root.alloc,
+        issues: this._issues ? this._issues.total : 0,
         finalized: true, state: this.state, error: null
       };
     }
@@ -730,9 +802,11 @@
       const scopePrefix = scopeNode.path.toLowerCase() + '\\';
       const catMask = q.categoryMask || 0;
       const minSize = q.minSize || 0, maxSize = q.maxSize || 0;
+      const maxMtime = q.maxMtime || 0;
       const hits = [];
 
       for (const n of nodes) {
+        if (n._removed) continue;
         if (n === scopeNode) {
           if (!includeScope) continue;
         } else if (!n.path.toLowerCase().startsWith(scopePrefix)) continue;
@@ -741,6 +815,7 @@
         if (catMask && !(n.cat & catMask)) continue;
         if (n.size < minSize) continue;
         if (maxSize && n.size > maxSize) continue;
+        if (maxMtime && (!n.mtime || n.mtime > maxMtime)) continue;
         if (sub) {
           if (matchPath) { if (n.path.toLowerCase().indexOf(sub) < 0) continue; }
           else if (n.name.toLowerCase().indexOf(sub) < 0) continue;
@@ -895,6 +970,7 @@
         parent.children.splice(idxInParent, 1);
         // pathIndex 무효화
         (function invalidate(node) {
+          node._removed = true;
           tree.pathIndex.delete(node.path.toLowerCase());
           if (node.dir) for (const c of node.children) invalidate(c);
         })(n);
@@ -932,6 +1008,216 @@
         setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 500);
       } catch (e) { /* 다운로드 차단 환경 */ }
       return { ok: true, count: (rows || []).length };
+    }
+
+    async getScanIssues(offset, limit) {
+      const iss = this._issues || { total: 0, items: [] };
+      const start = Math.max(0, offset || 0);
+      const end = limit > 0 ? Math.min(iss.items.length, start + limit) : iss.items.length;
+      return { total: iss.total, offset: start, items: iss.items.slice(start, end) };
+    }
+
+    async getAgeHistogram(scope, nowMs) {
+      const tree = this._tree();
+      const root = (scope != null && tree.nodes[scope]) ? tree.nodes[scope] : tree.root;
+      const bounds = [30, 90, 180, 365, 730, 1825];
+      const labels = ['1개월 미만', '1~3개월', '3~6개월', '6~12개월', '1~2년', '2~5년', '5년 초과'];
+      const now = Number(nowMs) || Date.now();
+      const buckets = bounds.map((b, i) => ({ label: labels[i], maxDays: b, count: 0, logical: 0, alloc: 0 }));
+      buckets.push({ label: labels[6], maxDays: 0, count: 0, logical: 0, alloc: 0 });
+      (function walk(n) {
+        if (!n.dir) {
+          const ageDays = n.mtime ? Math.max(0, (now - n.mtime) / DAY_MS) : 0;
+          let bi = bounds.length;
+          for (let i = 0; i < bounds.length; i++) { if (ageDays < bounds[i]) { bi = i; break; } }
+          buckets[bi].count += 1;
+          buckets[bi].logical += n.size || 0;
+          buckets[bi].alloc += n.alloc || 0;
+          return;
+        }
+        for (const c of n.children) walk(c);
+      })(root);
+      return { scope: root.i, nowMs: now, bounds: bounds, buckets: buckets };
+    }
+
+    async findDuplicates(minSize) {
+      const tree = this._tree();
+      const min = Math.max(0, Number(minSize) || 1024 * 1024);
+      const bySize = new Map();
+      let scannedFiles = 0;
+      for (const n of tree.nodes) {
+        if (n.dir || n._removed) continue;
+        if ((n.size || 0) < min) continue;
+        scannedFiles++;
+        let arr = bySize.get(n.size);
+        if (!arr) { arr = []; bySize.set(n.size, arr); }
+        arr.push(n);
+      }
+      const groups = [];
+      let candidateFiles = 0;
+      for (const [size, arr] of bySize) {
+        if (arr.length < 2) continue;
+        candidateFiles += arr.length;
+        // 1단계: 크기 그룹, 2단계: 부분 해시(앞 64KB+뒤 64KB SHA-256 대응) — 데모는 내용 ID/경로 시드의 결정적 해시
+        const byHash = new Map();
+        for (const n of arr) {
+          const sig = n.cid ? ('cid:' + n.cid) : ('path:' + n.path);
+          const h = hash64(sig + '|' + size);
+          let g = byHash.get(h);
+          if (!g) { g = []; byHash.set(h, g); }
+          g.push(n);
+        }
+        for (const [h, files] of byHash) {
+          if (files.length < 2) continue;
+          files.sort((a, b) => (a.path < b.path ? -1 : 1));
+          groups.push({
+            size: size,
+            hash: h,
+            wasted: size * (files.length - 1),
+            files: files.map((n) => ({
+              path: n.path, name: n.name, size: n.size, alloc: n.alloc || 0,
+              mtime: n.mtime || 0, flags: n.flags || 0
+            }))
+          });
+        }
+      }
+      groups.sort((a, b) => b.wasted - a.wasted || b.size - a.size);
+      const totalWasted = groups.reduce((s, g) => s + g.wasted, 0);
+      return {
+        minSize: min, scannedFiles: scannedFiles, candidateFiles: candidateFiles,
+        groupCount: groups.length, totalWasted: totalWasted, groups: groups
+      };
+    }
+
+    /* ── 스냅샷 (localStorage 기반 + 기본 비교용 샘플) ── */
+    _storageGet() {
+      try {
+        const raw = window.localStorage.getItem('diskscope.snapshots.v1');
+        if (!raw) return [];
+        const arr = JSON.parse(raw);
+        return Array.isArray(arr) ? arr : [];
+      } catch (e) { return this._memSnaps || (this._memSnaps = []); }
+    }
+
+    _storageSet(arr) {
+      try {
+        window.localStorage.setItem('diskscope.snapshots.v1', JSON.stringify(arr));
+        return;
+      } catch (e) { this._memSnaps = arr; }
+    }
+
+    _captureEntries() {
+      const tree = this._tree();
+      const entries = [];
+      for (const n of tree.nodes) {
+        if (n.i === 0 || n._removed) continue;
+        if (n.dir && (n.size || 0) >= 100 * MB) {
+          entries.push({ path: n.path, name: n.name, dir: true, size: n.size, alloc: n.alloc || 0, mtime: n.mtime || 0 });
+        } else if (!n.dir && (n.size || 0) >= 10 * MB) {
+          entries.push({ path: n.path, name: n.name, dir: false, size: n.size, alloc: n.alloc || 0, mtime: n.mtime || 0 });
+        }
+      }
+      entries.sort((a, b) => b.size - a.size);
+      return entries.slice(0, 420);
+    }
+
+    _buildSampleSnapshot() {
+      if (this._sampleSnapshots) return this._sampleSnapshots;
+      const tree = this._tree('C:');
+      const cur = this._captureEntries();
+      // 과거(2026-12-02) 시점을 가정한 변형: 일부는 작았고(→증가), 일부는 컸고(→감소), 일부는 없었음(→신규), 일부는 삭제됨
+      const prev = [];
+      let dropped = 0;
+      cur.forEach((e, idx) => {
+        const p = e.path.toLowerCase();
+        if (p.includes('downloads\\files') && dropped < 3) { dropped++; return; }  // 이전엔 없었음 → 신규
+        let size = e.size, alloc = e.alloc;
+        if (p.includes('\\videos\\') || p.includes('\\media\\')) { size = Math.round(e.size * 0.68); alloc = Math.round(e.alloc * 0.68); }
+        else if (p.includes('appdata\\local\\temp')) { size = Math.round(e.size * 1.85); alloc = Math.round(e.alloc * 1.85); }
+        else if (p.includes('winsxs')) { size = Math.round(e.size * 1.04); alloc = Math.round(e.alloc * 1.04); }
+        else if (p.includes('onedrive')) { size = Math.round(e.size * 0.85); alloc = 0; }
+        else if (idx % 17 === 0 && e.dir) { size = Math.round(e.size * 0.94); alloc = Math.round(e.alloc * 0.94); }
+        prev.push({ path: e.path, name: e.name, dir: e.dir, size: size, alloc: alloc, mtime: e.mtime });
+      });
+      prev.push(
+        { path: 'C:\\Users\\mingyun\\Downloads\\Archives\\archive_old_2024.zip', name: 'archive_old_2024.zip', dir: false, size: Math.round(1.6 * GB), alloc: Math.round(1.6 * GB), mtime: 0 },
+        { path: 'C:\\ProgramData\\OldBackup', name: 'OldBackup', dir: true, size: Math.round(2.2 * GB), alloc: Math.round(2.2 * GB), mtime: 0 },
+        { path: 'C:\\Users\\mingyun\\Videos\\Old_Recordings', name: 'Old_Recordings', dir: true, size: Math.round(4.7 * GB), alloc: Math.round(4.7 * GB), mtime: 0 }
+      );
+      const totalLogical = prev.reduce((s, e) => s + e.size, 0);
+      const totalAlloc = prev.reduce((s, e) => s + e.alloc, 0);
+      const sample = {
+        id: 'sample-2026-12-02',
+        name: '2026-12-02 기준 (샘플)',
+        volume: 'C:',
+        takenAt: Date.UTC(2026, 11, 2, 0, 0, 0),
+        sample: true,
+        version: 1,
+        totalLogical: totalLogical,
+        totalAlloc: totalAlloc,
+        files: tree.root.files || 0,
+        dirs: 0,
+        entries: prev
+      };
+      this._sampleSnapshots = [sample];
+      return this._sampleSnapshots;
+    }
+
+    async listSnapshots() {
+      const samples = this._buildSampleSnapshot();
+      const saved = this._storageGet();
+      const items = samples.concat(saved).map((s) => ({
+        id: s.id, name: s.name, volume: s.volume, takenAt: s.takenAt, sample: !!s.sample,
+        totalLogical: s.totalLogical || 0, totalAlloc: s.totalAlloc || 0,
+        files: s.files || 0, dirs: s.dirs || 0, entryCount: (s.entries || []).length
+      }));
+      items.sort((a, b) => (b.takenAt || 0) - (a.takenAt || 0));
+      return { items: items, storage: 'localStorage' };
+    }
+
+    async saveSnapshot(snap) {
+      const saved = this._storageGet();
+      const id = snap.id || ('snap-' + Date.now());
+      const rec = {
+        version: 1, id: id, name: snap.name || ('스냅샷 ' + new Date().toISOString().slice(0, 16).replace('T', ' ')),
+        volume: snap.volume || this.activeVolume || 'C:', takenAt: snap.takenAt || Date.now(), sample: false,
+        totalLogical: snap.totalLogical || 0, totalAlloc: snap.totalAlloc || 0,
+        files: snap.files || 0, dirs: snap.dirs || 0, entries: snap.entries || []
+      };
+      const idx = saved.findIndex((x) => x.id === id);
+      if (idx >= 0) saved[idx] = rec; else saved.push(rec);
+      this._storageSet(saved);
+      return { ok: true, id: id, name: rec.name, takenAt: rec.takenAt, entryCount: rec.entries.length, storage: 'localStorage' };
+    }
+
+    async loadSnapshot(id) {
+      const all = this._buildSampleSnapshot().concat(this._storageGet());
+      const s = all.find((x) => x.id === id);
+      return s ? JSON.parse(JSON.stringify(s)) : null;
+    }
+
+    async deleteSnapshot(id) {
+      const saved = this._storageGet();
+      const next = saved.filter((x) => x.id !== id);
+      if (next.length === saved.length) return { ok: false, error: 'not_found' };
+      this._storageSet(next);
+      return { ok: true, id: id, remaining: next.length };
+    }
+
+    async saveExport(format, fileName, content) {
+      const isJson = String(format).toLowerCase() === 'json';
+      try {
+        const blob = new Blob([content], { type: isJson ? 'application/json;charset=utf-8' : 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = fileName || ('diskscope-export.' + (isJson ? 'json' : 'csv'));
+        document.body.appendChild(a); a.click();
+        setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 500);
+        window.__dsLastExport = { format: format, fileName: a.download, size: (content || '').length };
+        return { ok: true, format: format, fileName: a.download, size: (content || '').length };
+      } catch (e) {
+        return { ok: false, error: String(e && e.message || e) };
+      }
     }
 
     async restartAsAdmin() { return { ok: false, error: 'demo_mode' }; }
