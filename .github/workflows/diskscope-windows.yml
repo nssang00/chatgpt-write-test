@@ -40,7 +40,7 @@ jobs:
       # ---- 1단계: C++20 코어(ScannerCore.dll) MSVC 빌드 + 단위 테스트 ----
       - name: Configure C++ core (MSVC, x64)
         shell: pwsh
-        run: cmake -S DiskScope/core -B DiskScope/core/build -G "Visual Studio 17 2022" -A x64
+        run: cmake -S DiskScope/core -B DiskScope/core/build -A x64
 
       - name: Build ScannerCore.dll (Release|x64)
         shell: pwsh
