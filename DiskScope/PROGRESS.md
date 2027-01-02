@@ -20,9 +20,10 @@
 - [x] `downloads/DiskScope-src.zip` 갱신(node_modules 제외, `DiskScope/` 프리픽스, testzip 통과).
 
 ### 검증 대기 / 미검증 (Linux 제작 환경 한계)
-- [ ] **GitHub Actions `windows-latest`** 새 실행: `run.bat build` 안 `npm ci` + esbuild(Windows 바이너리) → cmake/MSVC → ctest → dotnet build → 산출물 검증 아티팩트. *(푸시 후 결과 기록 예정)*
+- [x] **GitHub Actions `windows-latest`** 실행 **#53253583603 (success)**: `run.bat build` 안 `npm ci`(15.0 s, 10 packages) + esbuild(Windows, `app.js` 68 ms·총 161.5 ms) → cmake(기본 제너레이터 2.0 s + 빌드 8.4 s) → ctest 2/2 통과 → dotnet build(1.25 s) → 산출물 검증(필수 5파일 + `DiskScope.exe/DiskScope.dll/ScannerCore.dll/assets`)·아티팩트 업로드 성공. `run.bat build total 31,386 ms`, 실행 전체 약 2분 2초(잡 1분 57초, `Verify run.bat build from clean tree` 37초).
 - [ ] 실제 Windows 10/11에서 WPF + WebView2 (`diskscope.local`) 렌더링·입력(휠/포인터/키보드), `confirm` 대화상자, `ShellActions.MoveToRecycleBin` 실파일 이동.
-- [ ] Windows 채널에서의 `run.bat` 배치 타이밍(PowerShell `TimeOfDay` 파싱, `%ERRORLEVEL%` 처리) 실제 실행.
+- [x] Windows에서의 `run.bat` 배치 타이밍(PowerShell `TimeOfDay` 파싱, `%ERRORLEVEL%` 처리) — CI에서 정상 동작 확인(`run.bat build total 31,386 ms`).
+- [x] Playwright 로딩 계측(중앙값 3회): DOMContentLoaded 43.3 ms · load 43.8 ms · FCP 160 ms · React 마운트 96.5 ms · Sunburst 첫 렌더 1,659.4 ms(데모 스캔 1,500 ms 포함) · Treemap 전환 7.9 ms.
 - [ ] `ScannerCore.dll` 실제 `$MFT` 스캔 결과와 새 UI의 큰 트리(수십만 노드) 렌더 성능.
 
 ### 알려진 제약 / 참고
@@ -32,8 +33,7 @@
 - 앱 번들은 React+TanStack+d3 포함 min 372 KB / gzip 114 KB 수준.
 
 ## 다음 작업 후보
-1. Actions 그린 확인 후 로그의 단계별 시간을 이 문서·보고서에 확정 기록.
-2. 실제 Windows에서 WebView2 성능(대형 트리 Sunburst/Treemap 드로잉 fps) 측정 및 필요 시 가상화/디바운스 튜닝.
-3. 휴지통 이동 후 네이티브 재스캔 UX(진행률 오버레이 유지 시간) 다듬기.
-4. `usn_watcher` 실시간 변경을 새 UI의 `dataRev` 갱신에 연결(선택).
-5. 확장자 탭에서 확장자별 큰 파일 드릴다운, 바구니 CSV/경로 복사 재도입 검토.
+1. 실제 Windows 데스크톱(WebView2 런타임)에서의 대형 트리 드로잉 성능·입력 반응 측정 및 필요 시 가상화/디바운스 튜닝.
+2. 휴지통 이동 후 네이티브 재스캔 UX(진행률 오버레이 유지 시간) 다듬기.
+3. `usn_watcher` 실시간 변경을 새 UI의 `dataRev` 갱신에 연결(선택).
+4. 확장자 탭에서 확장자별 큰 파일 드릴다운, 바구니 CSV/경로 복사 재도입 검토.
