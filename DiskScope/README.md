@@ -237,13 +237,14 @@ ds_free_buffer(p) / ds_get_last_error(h)
      → 코어 트리에 `DS_CAT_ORPHAN_APPDATA` 태깅 → 스마트 필터 `고아 AppData` 로 즉시 조회.
 - 크기는 파일시스템 재순회 없이 코어 트리에서 `ds_lookup_path_info` 로 가져옵니다.
 
-### 4.6 WebUI 레이아웃 (v2 — Baobab + DaisyDisk 하이브리드, v3 확장)
-- **상단 슬림 바**: 드라이브 선택기, 즉시 검색(이름↔경로 토글, v3 고급 문법), **논리/할당 크기 토글**, 스캔 시간·방식/파일 수/총 용량 배지, **읽기 실패 배지**, **내보내기(CSV/JSON) 메뉴**, 다시 스캔, 관리자 재실행.
-- **브레드크럼 바**: 클릭으로 상위 이동, `↑↓` 이동 · `Enter/→` 진입 · `←/Backspace` 상위 · `Space/D` 바구니 안내.
-- **좌측 52% (Baobab 테이블)**: 탭 `폴더 트리`(기본) · `큰 파일` · `오래된 파일` · `중복` · `스냅샷` · `앱(AppData)` · `확장자`. 4컬럼 `폴더/이름`(차트와 1:1 컬러 점 + 신뢰도/고아 배지) · `%`(막대) · `크기` · `파일 수`. TanStack Table(헤더 정렬) + TanStack Virtual(가상 스크롤).
-- **우측 48% (차트)**: 기본 **Sunburst**(`d3.partition`) ↔ **Treemap**(`d3.treemap` Squarified) 토글, High-DPI Canvas 2D. 호버 툴팁·선택/호버 하이라이트·더블클릭 줌인·중앙 원 클릭 상위 이동, 목록과 양방향 연동. 하단 확장자 범례 클릭 → 강조.
-- **하단 DaisyDisk 바구니**: 지울 항목을 담으면 `N개 항목 · X.XX GB 확보 예정` 과 안전도 배지를 표시. 칩별 ✕ 제외, `비우기`, `휴지통으로 이동`(확인 → `moveToRecycleBin` → 데모 즉시 갱신 / 네이티브 자동 재스캔).
-- **키보드(ncdu 스타일)**: `↑/↓`, `Enter/→` 진입, `←/Backspace` 상위, `d`/`Space` 담기/빼기, `Ctrl+F` 검색, `F5` 재스캔, `Esc` 해제/상위.
+### 4.6 WebUI 레이아웃 (v4 — 차분한 WizTree형 상하 분할 + 라이트/다크 테마)
+- **상단 슬림 바(44px)**: 드라이브 선택, 즉시 검색(이름↔경로 토글, 고급 문법), **논리/할당 크기 토글**, **테마 토글**(`prefers-color-scheme` 초기값 + `localStorage['diskscope.theme.v1']` 저장), 스캔 시간·파일 수·총 용량 배지, **읽기 실패 배지**, **내보내기(CSV/JSON) 메뉴**, 다시 스캔, 관리자 재실행.
+- **밑줄형 탭 바**: 탭 `폴더 트리`(기본) · `큰 파일` · `오래된 파일` · `중복 (N)` · `스냅샷` · `앱 (AppData)` · `확장자` + 우측 한 줄 요약(`#listInfo`).
+- **상하 분할 본문(목록 56% / 차트 44%)**: 드래그 리사이저(`#splitResizer`)로 높이 조절, 더블클릭으로 56% 초기화.
+- **WizTree형 제자리 `▸/▾` 계층 트리**: `treeModel.js` 가 폴더별 `getChildren` 캐시와 펼침 집합으로 깊이 우선 평탄화(형제끼리 정렬). 6컬럼 `이름`(들여쓰기 가이드선 + `▸/▾` + 작은 SVG 아이콘 + 톤다운 배지) · `% 점유`(단일 톤 얇은 막대+숫자) · `논리 크기` · `할당 크기` · `수정일` · `파일 수`. TanStack Table(정렬) + TanStack Virtual(가상 스크롤). caret/더블클릭/`Enter` 로 제자리 펼침·접힘, `→` 첫 자식, `←` 접기 — 열을 펼쳐도 목록이 통째로 바뀌지 않아 형제 폴더끼리 바로 비교할 수 있다.
+- **하단 파노라마 차트**: 기본 **Treemap**(`d3.treemap` Squarified) ↔ **Sunburst**(`d3.partition`) 토글, High-DPI Canvas 2D. 라이트/다크 각각 차분한 저채도 팔레트(`THEME_PAL`). 차트 헤더의 클릭 가능한 브레드크럼·`↑ 상위로`, 더블클릭 확대, 트리/목록과 양방향 선택 연동, 하단 확장자 범례 클릭 → 강조.
+- **하단 고정 액션 바**: 지울 항목을 담으면 `N개 항목 · X.XX GB 확보 예정` 과 안전도 배지를 표시(빈 상태 안내 포함 항상 표시). 칩별 ✕ 제외, `비우기`, 플랫한 `휴지통으로 이동`(확인 → `moveToRecycleBin` → 데모 즉시 갱신 / 네이티브 자동 재스캔).
+- **키보드(ncdu 스타일 + WizTree 펼침)**: `↑/↓` 이동, `Enter`/`→` 폴더 펼치기, `←` 접기/상위, `d`/`Space` 담기/빼기, `Ctrl+F` 검색, `F5` 재스캔, `Esc` 해제.
 - 빌드: `web-src/` → esbuild(`build.mjs`) → `web/`. 산출물은 Git에 커밋되어 Node 없이도 동작.
 
 ### 4.7 실시간 변경 감시 (`usn_watcher.cpp`, 선택)
@@ -260,7 +261,7 @@ ds_free_buffer(p) / ds_get_last_error(h)
 6. **읽기 실패 배너·모달** — Win32 폴백 스캐너가 권한 오류 등으로 건너뛴 폴더를 `ScanIssue{path,error,code}`로 기록(최대 200개 저장 + 전체 수) → `ds_get_scan_issues`/`getVolumeStats.issues` → 상단 `⚠ 읽기 실패 N개 · 상세 보기` → 모달 목록과 비관리자 `관리자로 다시 스캔` 버튼.
 7. **결과 내보내기** — `exportRows.js` 가 현재 보이는 목록을 CSV(UTF-8 BOM, CRLF, 인용 이스케이프) 또는 JSON(메타·행 수 포함)으로 변환. 네이티브는 `saveExport` 명령이 `SaveFileDialog` 로 저장(`ShellActions.WriteTextFile`), 데모는 Blob 다운로드.
 
-순수 모듈 단위 테스트: `cd web-src && npm test` (= `node --test test/`) → `searchQuery`·`snapshotDiff`·`safetyHints`·`exportRows` 23개.
+순수 모듈 단위 테스트: `cd web-src && npm test` (= `node --test test/`) → `searchQuery`·`snapshotDiff`·`safetyHints`·`exportRows`·`treeModel`(v4 제자리 트리 평탄화/정렬) 35개.
 
 ---
 
@@ -272,6 +273,10 @@ ds_free_buffer(p) / ds_get_last_error(h)
 | 항목 | 방법 | 결과 |
 |---|---|---|
 | `flat_tree` 단위 테스트 | zig 0.17 `zig c++` + CMake/Ninja | **165/165 통과** (기존 139 + v3: 클라우드/스파스 플래그·할당 합계·`maxMtimeMs` 검색·연령대 분포·`AddNodeFlags`) |
+| Node 단위 테스트 (v4) | `node --test web-src/test/` | **35/35 통과** (v3 23 + `treeModel` 12 — 펼침/접힘·형제 정렬·로딩·순환 방어·루트 합성) |
+| Playwright v4 시나리오 | 2560×1440, 상하 분할·리사이저·제자리 `▸/▾` 트리·정렬·테마 토글·v3 기능 전수·차트 전환·휴지통 | **90/90 통과**, 콘솔/페이지 오류 0 |
+| Playwright v4 네이티브 브리지(모의) | 가짜 `chrome.webview` 호스트 + 트리 펼침(`getChildren`)·테마 토글·v3 명령 | **PASS**, 콘솔 오류 0 |
+| v4 로딩 계측 | 3회 중앙값, 2560×1440 | DOMContentLoaded 34.8 ms · FCP 28 ms · React 마운트 66.5 ms · 트리 행 준비 1,624.6 ms · Treemap 첫 렌더 1,632.6 ms(데모 스캔 1,500 ms 포함) · Sunburst 전환 4.3 ms · Treemap 전환 4.5 ms · Users 펼침 53.0 ms · 탭 old 87.1 ms / dup +141.4 ms / diff +520.2 ms |
 | Node 단위 테스트 (v3) | `node --test web-src/test/` | **23/23 통과** (`searchQuery` 8 · `snapshotDiff` 5 · `safetyHints` 6 · `exportRows` 4) |
 | C ABI 스모크 (v3) | `test_c_api_smoke` | **23/23 통과** (`ds_get_scan_issues`·`ds_get_age_histogram`·`issues` 필드 포함) |
 | Playwright v3 시나리오 | 2560×1440, 7탭·고급검색·논리/할당·중복·스냅샷·모달·내보내기·휴지통 | **58/58 통과**, 콘솔/페이지 오류 0 |

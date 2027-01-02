@@ -1,22 +1,30 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="ko" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="light dark">
   <title>DiskScope — 초고속 디스크 분석기</title>
-  <link rel="stylesheet" href="styles.css">
   <script>
-    performance.mark('ds:html-parse');
-    window.__dsPerf = { 'ds:html-parse': Math.round(performance.now() * 100) / 100 };
+    (function () {
+      var t = null;
+      try { t = localStorage.getItem('diskscope.theme.v1'); } catch (e) {}
+      if (t !== 'light' && t !== 'dark') {
+        t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      }
+      document.documentElement.setAttribute('data-theme', t);
+      performance.mark('ds:html-parse');
+      window.__dsPerf = { 'ds:html-parse': Math.round(performance.now() * 100) / 100 };
+    })();
   </script>
+  <link rel="stylesheet" href="styles.css">
   <script src="mock_data.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
   <div id="root">
     <div class="boot-splash">
-      <div class="boot-logo">◔ DiskScope</div>
+      <div class="boot-logo">DiskScope</div>
       <div class="boot-sub">디스크 사용량을 불러오는 중…</div>
     </div>
   </div>

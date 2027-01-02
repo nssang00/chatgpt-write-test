@@ -4,9 +4,9 @@ import { buildTreemapLayout, drawTreemap, hitTestTreemap } from '../treemap.js';
 import { perfMark, perfMeasure } from '../perf.js';
 
 /* ChartCanvas — d3-hierarchy 레이아웃을 계산하고 Canvas 2D 로 그린다.
- * layout 계산은 slice/view/크기 변경 시에만, 다시 그리기는 hover/선택/강조 변경 시에만 수행. */
+ * layout 계산은 slice/view/크기 변경 시에만, 다시 그리기는 hover/선택/강조/테마 변경 시에만 수행. */
 export default function ChartCanvas({
-  view, slice, selectedKey, hoverKey, highlightExt,
+  view, slice, theme, selectedKey, hoverKey, highlightExt,
   onHover, onChartClick, onChartDblClick, onCenterClick,
 }) {
   const wrapRef = useRef(null);
@@ -59,7 +59,7 @@ export default function ChartCanvas({
     setLayoutVersion((v) => v + 1);
   }, [slice, view, size.w, size.h]);
 
-  // 그리기 (레이아웃/선택/호버/확대강조 변경 시)
+  // 그리기 (레이아웃/선택/호버/확대강조/테마 변경 시)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -68,20 +68,27 @@ export default function ChartCanvas({
     if (w < 5 || h < 5) return;
     const layout = layoutRef.current;
     if (view === 'sunburst') {
-      drawSunburst(ctx, layout, { width: w, height: h, dpr, selectedKey, hoverKey, highlightExt, slice });
-      if (layout && !firstMarkedRef.current.sunburst) {
-        firstMarkedRef.current.sunburst = true;
-        perfMark('ds:sunburst-first');
+      drawSunburst(ctx, layout, { width: w, height: h, dpr, theme, selectedKey, hoverKey, highlightExt, slice });
+      if (layout) {
+        if (!firstMarkedRef.current.sunburst) {
+          firstMarkedRef.current.sunburst = true;
+          perfMark('ds:sunburst-first');
+        }
+        perfMark('ds:sunburst-rendered');
+        perfMeasure('sunburst-switch', 'ds:sunburst-click', 'ds:sunburst-rendered');
       }
     } else {
-      drawTreemap(ctx, layout, { width: w, height: h, dpr, selectedKey, hoverKey, highlightExt });
-      if (layout && !firstMarkedRef.current.treemap) {
-        firstMarkedRef.current.treemap = true;
+      drawTreemap(ctx, layout, { width: w, height: h, dpr, theme, selectedKey, hoverKey, highlightExt });
+      if (layout) {
+        if (!firstMarkedRef.current.treemap) {
+          firstMarkedRef.current.treemap = true;
+          perfMark('ds:treemap-first');
+        }
         perfMark('ds:treemap-rendered');
         perfMeasure('treemap-switch', 'ds:treemap-click', 'ds:treemap-rendered');
       }
     }
-  }, [layoutVersion, selectedKey, hoverKey, highlightExt, view, slice]);
+  }, [layoutVersion, selectedKey, hoverKey, highlightExt, view, slice, theme]);
 
   const getPos = (ev) => {
     const r = canvasRef.current.getBoundingClientRect();

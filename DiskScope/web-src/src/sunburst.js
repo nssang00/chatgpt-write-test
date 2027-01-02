@@ -1,6 +1,6 @@
-/* sunburst.js — DaisyDisk 스타일 Sunburst: d3-hierarchy partition() 으로 각도/링 배치, Canvas 2D 로 고속 드로잉 */
+/* sunburst.js — DaisyDisk 스타일 Sunburst: d3-hierarchy partition() 각도/링 배치 + 차분한 Canvas 2D 드로잉 */
 import { hierarchy, partition } from 'd3-hierarchy';
-import { colorForNode, shade, formatBytes, formatCount } from './format.js';
+import { colorForNode, formatBytes, formatCount, getPalette, shade } from './format.js';
 
 const TAU = Math.PI * 2;
 const START = -Math.PI / 2;
@@ -25,10 +25,8 @@ export function buildSunburstLayout(slice, width, height) {
   const maxR = Math.max(70, Math.min(W, H) / 2 - 26);
 
   const root = hierarchy(slice, (d) => (d.children && d.children.length ? d.children : null));
-  // 잎 크기 합으로 내부 노드 value 산출 → 자식 섹터가 부모 각도를 정확히 채운다
   root.sum((d) => (d.children && d.children.length ? 0 : Math.max(0, d.size || 0)));
 
-  // 노드별 안정 키 (목록/바구니의 key 와 동일한 'n<id>' — 기타 묶음은 'o:...')
   const keyOf = new Map();
   const assignKeys = (n, parentKey) => {
     let k;
@@ -118,7 +116,6 @@ export function relatedSunburstKeys(layout, key) {
     rel.add(s.parentKey);
     s = layout.byKey.get(s.parentKey);
   }
-  // 후손 섹터 포함
   for (const sec of layout.sectors) {
     let p = sec.parentKey, guard = 0;
     while (p && guard++ < 6) {
@@ -133,6 +130,8 @@ export function relatedSunburstKeys(layout, key) {
 
 export function drawSunburst(ctx, layout, opts) {
   const W = opts.width || 0, H = opts.height || 0, dpr = opts.dpr || 1;
+  const theme = opts.theme === 'dark' ? 'dark' : 'light';
+  const p = getPalette(theme);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
   if (!layout) return;
@@ -142,24 +141,24 @@ export function drawSunburst(ctx, layout, opts) {
   const selected = opts.selectedKey || null;
   const hlExt = opts.highlightExt || null;
   const rel = hover ? relatedSunburstKeys(layout, hover) : null;
+  const depthAdj = theme === 'dark' ? [0, 0.03, -0.05, -0.13] : [0, 0.04, -0.02, -0.07];
 
-  // ---- 섹터 ----
+  // ---- 섹터 (플랫 저채도) ----
   for (const s of sectors) {
     const span = s.a1 - s.a0;
-    const aPad = Math.min(span * 0.12, 0.006);
+    const aPad = Math.min(span * 0.08, 0.005);
     const aa0 = s.a0 + aPad, aa1 = s.a1 - aPad;
     const rr0 = s.r0 + 1, rr1 = s.r1 - 1;
     if (aa1 <= aa0 || rr1 <= rr0) continue;
-    const base = colorForNode(s.node);
-    const sh = s.depth === 1 ? 0.04 : s.depth === 2 ? -0.06 : -0.16;
-    let fill = shade(base, sh);
+    const base = colorForNode(s.node, theme);
+    let fill = shade(base, depthAdj[Math.min(3, s.depth)] || 0);
     let alpha = 1;
     if (hlExt) {
       const match = !s.node.dir && s.node.ext === hlExt;
-      if (match) { fill = shade(fill, 0.16); alpha = 1; } else alpha = 0.22;
+      if (match) { fill = shade(fill, theme === 'dark' ? 0.14 : -0.10); alpha = 1; } else alpha = 0.25;
     }
-    if (rel && !rel.has(s.key)) alpha *= 0.26;
-    if (s.key === hover) { fill = shade(fill, 0.18); alpha = 1; }
+    if (rel && !rel.has(s.key)) alpha *= 0.30;
+    if (s.key === hover) { fill = shade(fill, theme === 'dark' ? 0.14 : -0.10); alpha = 1; }
 
     ctx.globalAlpha = alpha;
     ctx.beginPath();
@@ -168,19 +167,19 @@ export function drawSunburst(ctx, layout, opts) {
     ctx.closePath();
     ctx.fillStyle = fill;
     ctx.fill();
-    ctx.strokeStyle = 'rgba(8,12,17,0.75)';
+    ctx.strokeStyle = p.sectorStroke;
     ctx.lineWidth = 1;
     ctx.stroke();
 
     if (s.key === selected) {
       ctx.globalAlpha = 1;
-      ctx.strokeStyle = '#4cc2ff';
-      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = p.accent;
+      ctx.lineWidth = 2;
       ctx.stroke();
     } else if (s.key === hover) {
       ctx.globalAlpha = 1;
-      ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = p.hoverStroke;
+      ctx.lineWidth = 1.3;
       ctx.stroke();
     }
   }
@@ -202,23 +201,18 @@ export function drawSunburst(ctx, layout, opts) {
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = '700 12.5px ' + FONT;
-    const nm = ellipsis(ctx, s.node.name, maxW);
-    ctx.fillStyle = 'rgba(0,0,0,0.5)';
-    ctx.fillText(nm, px + 0.5, py + 0.5);
-    ctx.fillStyle = 'rgba(255,255,255,0.96)';
-    ctx.fillText(nm, px, py);
+    ctx.font = '600 12px ' + FONT;
+    ctx.fillStyle = p.text;
+    ctx.fillText(ellipsis(ctx, s.node.name, maxW), px, py);
     if (thick >= 30 && span >= 0.34) {
-      ctx.font = '600 11px ' + FONT;
-      ctx.fillStyle = 'rgba(0,0,0,0.42)';
-      ctx.fillText(formatBytes(s.node.size), px + 0.5, py + 15);
-      ctx.fillStyle = 'rgba(255,255,255,0.72)';
+      ctx.font = '400 10.5px ' + FONT;
+      ctx.fillStyle = p.textSub;
       ctx.fillText(formatBytes(s.node.size), px, py + 14.5);
     }
     ctx.restore();
   }
 
-  // ---- 중심 원 ----
+  // ---- 중심 원 (플랫 서피스) ----
   const root = opts.slice || layout.slice;
   const hs = hover ? layout.byKey.get(hover) : null;
   let title = root.name || '';
@@ -231,14 +225,11 @@ export function drawSunburst(ctx, layout, opts) {
     sub = '전체의 ' + (pct >= 10 ? pct.toFixed(0) : pct.toFixed(1)) + '%';
   }
   ctx.save();
-  const g = ctx.createRadialGradient(c.x, c.y - c.r0 * 0.25, c.r0 * 0.1, c.x, c.y, c.r0);
-  g.addColorStop(0, '#1d2a3a');
-  g.addColorStop(1, '#0d141d');
   ctx.beginPath();
   ctx.arc(c.x, c.y, c.r0 - 2, 0, Math.PI * 2);
-  ctx.fillStyle = g;
+  ctx.fillStyle = p.centerBg;
   ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+  ctx.strokeStyle = p.centerBorder;
   ctx.lineWidth = 1.5;
   ctx.stroke();
   ctx.beginPath();
@@ -247,14 +238,14 @@ export function drawSunburst(ctx, layout, opts) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const maxW = c.r0 * 1.62;
-  ctx.font = '700 14px ' + FONT;
-  ctx.fillStyle = 'rgba(232,238,245,0.95)';
+  ctx.font = '600 14px ' + FONT;
+  ctx.fillStyle = p.centerTitle;
   ctx.fillText(ellipsis(ctx, title, maxW), c.x, c.y - c.r0 * 0.36);
-  ctx.font = '800 ' + Math.max(16, Math.min(24, c.r0 * 0.28)) + 'px ' + FONT;
-  ctx.fillStyle = hs ? '#c9eedd' : '#4cc2ff';
+  ctx.font = '700 ' + Math.max(16, Math.min(24, c.r0 * 0.28)) + 'px ' + FONT;
+  ctx.fillStyle = p.centerValue;
   ctx.fillText(ellipsis(ctx, sizeTxt, maxW), c.x, c.y + c.r0 * 0.02);
-  ctx.font = '600 11px ' + FONT;
-  ctx.fillStyle = 'rgba(138,151,166,0.95)';
+  ctx.font = '400 11px ' + FONT;
+  ctx.fillStyle = p.centerSub;
   ctx.fillText(ellipsis(ctx, sub, maxW), c.x, c.y + c.r0 * 0.40);
   ctx.restore();
 }

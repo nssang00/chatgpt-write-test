@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import TopBar from './components/TopBar.jsx';
+import TabBar from './components/TabBar.jsx';
 import ListPanel from './components/ListPanel.jsx';
 import ChartPanel from './components/ChartPanel.jsx';
 import BasketBar from './components/BasketBar.jsx';
@@ -10,8 +11,8 @@ import { OldExtras, DiffExtras, DupExtras } from './components/TabExtras.jsx';
 import { selectBackend } from './bridge.js';
 import { perfMark } from './perf.js';
 import {
-  CAT, GB, MB, combineSafety, colorForNode, extColor, formatBytes, formatCount,
-  formatPct, formatSeconds, nodeKey, SAFETY_INFO, modeLabel,
+  MB, combineSafety, colorForNode, extColor, formatBytes, formatCount,
+  formatSeconds, nodeKey, SAFETY_INFO, modeLabel, formatPct,
 } from './format.js';
 import {
   parseSearchQuery, matchesQuery, toBackendHints, describeQuery,
@@ -19,14 +20,27 @@ import {
 import { diffSnapshots, buildSnapshot, formatDelta, snapshotMeta } from './snapshotDiff.js';
 import { getSafetyHint, toBasketSafety, DS_FLAG } from './safetyHints.js';
 import { buildExportRows, rowsToCsv, rowsToJson, exportFileName } from './exportRows.js';
+import { activeSizeOf, flattenTreeRows } from './treeModel.js';
+
+const THEME_KEY = 'diskscope.theme.v1';
+const DEFAULT_SPLIT = 56;
+
+function readInitialTheme() {
+  try {
+    const s = localStorage.getItem(THEME_KEY);
+    if (s === 'light' || s === 'dark') return s;
+  } catch (e) { /* noop */ }
+  try {
+    if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
+  } catch (e) { /* noop */ }
+  return 'light';
+}
 
 /* ────────────────────────────────────────────────────────────────
  * 공용 도우미
  * ──────────────────────────────────────────────────────────────── */
 function activeSize(obj, mode) {
-  if (!obj) return 0;
-  if (mode === 'alloc') return Number(obj.alloc != null ? obj.alloc : (obj.size != null ? obj.size : obj.logical)) || 0;
-  return Number(obj.logical != null ? obj.logical : (obj.size != null ? obj.size : obj.alloc)) || 0;
+  return activeSizeOf(obj, mode);
 }
 
 function dirOf(path) {
@@ -60,25 +74,34 @@ function mapSliceMode(node, mode) {
 /* ────────────────────────────────────────────────────────────────
  * 행 정렬 도우미 (manualSorting — TanStack Table 의 정렬 상태를 받아
  * App 이 rows 순서를 결정하므로 키보드 포커스 인덱스와 순서가 항상 일치)
+ * 트리 탭의 계층 행은 treeModel.flattenTreeRows 가 형제별로 정렬한다.
  * ──────────────────────────────────────────────────────────────── */
 function compareRows(a, b, s) {
   const dir = s.desc ? -1 : 1;
-  let va, vb;
+  const val = (r, id) => {
+    if (id === 'name') return String(r.name || '').toLowerCase();
+    if (id === 'pct') return r.pct || 0;
+    if (id === 'logical') {
+      if (r.kind === 'diff') return r.deltaVal || 0;
+      if (r.kind === 'dupgroup') return r.wastedVal || 0;
+      return r.logicalSize != null ? r.logicalSize : (r.size || 0);
+    }
+    if (id === 'alloc') return r.kind === 'diff' ? (r.currentSize || 0) : (r.allocSize != null ? r.allocSize : 0);
+    if (id === 'mtime') return r.mtime || 0;
+    if (id === 'files') return r.files || 0;
+    return r.size || 0;
+  };
+  const va = val(a, s.id);
+  const vb = val(b, s.id);
   if (s.id === 'name') {
-    va = String(a.name || '').toLowerCase();
-    vb = String(b.name || '').toLowerCase();
-    if (va === vb) return a.i - b.i;
+    if (va === vb) return (a.i || 0) - (b.i || 0);
     return va < vb ? -dir : dir;
   }
-  va = s.id === 'pct' ? (a.pct || 0)
-    : s.id === 'size' ? (a.kind === 'diff' ? (a.deltaVal || 0) : a.kind === 'dupgroup' ? (a.wastedVal || 0) : (a.size || 0))
-      : (a.files || 0);
-  vb = s.id === 'pct' ? (b.pct || 0)
-    : s.id === 'size' ? (b.kind === 'diff' ? (b.deltaVal || 0) : b.kind === 'dupgroup' ? (b.wastedVal || 0) : (b.size || 0))
-      : (b.files || 0);
   if (va === vb) {
     const an = String(a.name || ''), bn = String(b.name || '');
-    return an < bn ? -1 : an > bn ? 1 : 0;
+    if (an !== bn) return an < bn ? -1 : 1;
+    const ak = String(a.key || ''), bk = String(b.key || '');
+    return ak < bk ? -1 : ak > bk ? 1 : 0;
   }
   return (va - vb) * dir;
 }
@@ -126,13 +149,16 @@ export default function App() {
   const [volume, setVolume] = useState('C:');
   const [stats, setStats] = useState(null);
 
+  const [theme, setTheme] = useState(readInitialTheme);
+  const [splitPct, setSplitPct] = useState(DEFAULT_SPLIT);
+
   const [scanning, setScanning] = useState(false);
   const [scanTitle, setScanTitle] = useState('드라이브 스캔 중…');
   const [scanSub, setScanSub] = useState('');
   const [progress, setProgress] = useState({ percent: 0, itemsScanned: 0, bytesSeen: 0, elapsedMs: 0, path: '' });
 
   const [tab, setTab] = useState('tree');
-  const [view, setView] = useState('sunburst');
+  const [view, setView] = useState('treemap');
   const [zoomNode, setZoomNode] = useState(0);
   const [path, setPath] = useState([{ i: 0, name: 'C:' }]);
   const [slices, setSlices] = useState({ sunburst: null, treemap: null });
@@ -143,8 +169,14 @@ export default function App() {
   const [rawRows, setRawRows] = useState([]);
   const [listInfo, setListInfo] = useState(null);
   const [listLoading, setListLoading] = useState(false);
-  const [sorting, setSorting] = useState([{ id: 'size', desc: true }]);
+  const [sorting, setSorting] = useState([{ id: 'pct', desc: true }]);
   const [expandedGroups, setExpandedGroups] = useState(new Set());
+
+  // v4: WizTree형 제자리 펼침 트리 상태
+  const [treeRoot, setTreeRoot] = useState(null);
+  const [treeChildren, setTreeChildren] = useState(() => new Map());
+  const [treeExpanded, setTreeExpanded] = useState(() => new Set([0]));
+  const [treeLoading, setTreeLoading] = useState(() => new Set());
 
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
@@ -198,12 +230,36 @@ export default function App() {
   const sizeModeRef = useRef(sizeMode);
   const oldDaysRef = useRef(oldDays);
   const statsRef = useRef(stats);
+  const themeRef = useRef(theme);
   const currentSnapCacheRef = useRef({ rev: -1, snap: null });
+  const treeChildrenRef = useRef(treeChildren);
+  const treeExpandedRef = useRef(treeExpanded);
+  const treeLoadingRef = useRef(treeLoading);
+  const pendingFocusKeyRef = useRef(null);
+  const splitRef = useRef(null);
 
   const parsedSearch = useMemo(() => parseSearchQuery(query), [query]);
 
   const rawRowsMemo = useMemo(() => applySorting(rawRows, sorting, tab), [rawRows, sorting, tab]);
-  const rows = rawRowsMemo;
+  const treeMode = tab === 'tree' && !query.trim();
+
+  const treeRows = useMemo(() => {
+    if (!treeMode || !stats) return [];
+    const total = activeSize(stats, sizeMode);
+    const sort = sorting && sorting.length ? sorting[0] : { id: 'pct', desc: true };
+    return flattenTreeRows({
+      root: treeRoot,
+      childrenByParent: treeChildren,
+      expanded: treeExpanded,
+      loading: treeLoading,
+      sort,
+      sizeMode,
+      total,
+      volume,
+    });
+  }, [treeMode, stats, sizeMode, sorting, treeRoot, treeChildren, treeExpanded, treeLoading, volume]);
+
+  const rows = treeMode ? treeRows : rawRowsMemo;
   rowsRef.current = rows;
   focusIndexRef.current = focusIndex;
   basketRef.current = basket;
@@ -217,6 +273,10 @@ export default function App() {
   sizeModeRef.current = sizeMode;
   oldDaysRef.current = oldDays;
   statsRef.current = stats;
+  themeRef.current = theme;
+  treeChildrenRef.current = treeChildren;
+  treeExpandedRef.current = treeExpanded;
+  treeLoadingRef.current = treeLoading;
 
   const activeTotal = stats ? activeSize(stats, sizeMode) : 0;
   const slice = view === 'sunburst' ? slices.sunburst : slices.treemap;
@@ -233,6 +293,29 @@ export default function App() {
   const diffData = useMemo(() => (
     diffBase && currentSnap ? diffSnapshots(currentSnap, diffBase, { mode: sizeMode }) : null
   ), [diffBase, currentSnap, sizeMode]);
+
+  const effectiveInfo = useMemo(() => {
+    if (!treeMode || !stats) return listInfo;
+    const scopeName = String((treeRoot && treeRoot.name) || volume).replace(/\\+$/, '');
+    return (
+      <>
+        <b>{scopeName}</b> 트리 {formatCount(treeRows.length)}행 · 폴더 ▸/▾ 클릭 = 제자리 펼침/접힘 · Enter 펼치기/접기 · Space/D 바구니
+      </>
+    );
+  }, [treeMode, stats, treeRoot, volume, treeRows.length, listInfo]);
+
+  /* ── 테마 ── */
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    perfMark('ds:theme-applied');
+  }, [theme]);
+  const onToggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* noop */ }
+      return next;
+    });
+  }, []);
 
   /* ── 토스트 ── */
   const showToast = useCallback((msg, kind, ms) => {
@@ -252,7 +335,7 @@ export default function App() {
     if (!node) { el.classList.add('hidden'); return; }
     const rootSize = sliceSizeRef.current || 0;
     const pct = rootSize > 0 ? (node.size / rootSize * 100) : 0;
-    const color = colorForNode(node);
+    const color = colorForNode(node, themeRef.current);
     let sub;
     if (node.other) sub = node.count + '개 항목 합산';
     else if (node.dir) sub = '폴더 · 파일 ' + formatCount(node.files) + '개' + (node.childCount ? ' · 하위 ' + formatCount(node.childCount) + '개' : '');
@@ -262,7 +345,7 @@ export default function App() {
       '<div class="tt-size">' + formatBytes(node.size) + '</div>' +
       '<div class="tt-row"><span class="dot" style="background:' + color + '"></span>' + escapeHtml(sub) + '</div>' +
       '<div class="tt-row">현재 범위의 ' + (pct >= 10 ? pct.toFixed(1) : pct.toFixed(2)) + '%' +
-      (node.dir && !node.other ? ' · 더블클릭 → 확대' : '') + '</div>';
+      (node.dir && !node.other ? ' · 더블클릭 → 차트 확대' : '') + '</div>';
     el.classList.remove('hidden');
     const tw = el.offsetWidth || 240, th = el.offsetHeight || 84;
     let x = cx + 16, y = cy + 16;
@@ -282,6 +365,73 @@ export default function App() {
     ]);
     const clean = (r) => (r.status === 'fulfilled' && r.value && !r.value.error) ? r.value : null;
     return { sunburst: clean(a), treemap: clean(b) };
+  }, []);
+
+  /* ── 트리: 폴더별 자식 로드/캐시 (제자리 펼침) ── */
+  const ensureTreeChildren = useCallback(async (parentIdx) => {
+    const backend = backendRef.current;
+    if (!backend) return null;
+    if (treeChildrenRef.current.has(parentIdx)) return treeChildrenRef.current.get(parentIdx);
+    if (treeLoadingRef.current.has(parentIdx)) return null;
+    const loadingNext = new Set(treeLoadingRef.current);
+    loadingNext.add(parentIdx);
+    treeLoadingRef.current = loadingNext;
+    setTreeLoading(loadingNext);
+    let items;
+    try {
+      const res = await backend.getChildren(parentIdx, 0, 3000, 0);
+      items = (res && res.items) || [];
+    } catch (e) {
+      items = [];
+    }
+    const next = new Map(treeChildrenRef.current);
+    next.set(parentIdx, items);
+    treeChildrenRef.current = next;
+    setTreeChildren(next);
+    const loadingDone = new Set(treeLoadingRef.current);
+    loadingDone.delete(parentIdx);
+    treeLoadingRef.current = loadingDone;
+    setTreeLoading(loadingDone);
+    return items;
+  }, []);
+
+  const reloadTree = useCallback(async () => {
+    const backend = backendRef.current;
+    if (!backend) return;
+    treeChildrenRef.current = new Map();
+    treeLoadingRef.current = new Set();
+    treeExpandedRef.current = new Set([0]);
+    setTreeChildren(new Map());
+    setTreeLoading(new Set());
+    setTreeExpanded(new Set([0]));
+    try {
+      const info = await backend.getNodeInfo(0);
+      setTreeRoot(info && info.found !== false ? info : null);
+    } catch (e) {
+      setTreeRoot(null);
+    }
+    await ensureTreeChildren(0);
+  }, [ensureTreeChildren]);
+
+  const toggleTreeExpand = useCallback((idx) => {
+    const cur = treeExpandedRef.current;
+    const next = new Set(cur);
+    if (next.has(idx)) {
+      next.delete(idx);
+    } else {
+      next.add(idx);
+      if (!treeChildrenRef.current.has(idx)) ensureTreeChildren(idx);
+    }
+    treeExpandedRef.current = next;
+    setTreeExpanded(next);
+  }, [ensureTreeChildren]);
+
+  const toggleExpandedGroup = useCallback((gid) => {
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(gid)) next.delete(gid); else next.add(gid);
+      return next;
+    });
   }, []);
 
   /* ── 스캔 ── */
@@ -326,7 +476,7 @@ export default function App() {
     setProgress({ state: 1, percent: 0, itemsScanned: 0, bytesSeen: 0, elapsedMs: 0, path: vol + '\\' });
     setSearch(''); setQuery(''); setExpandedGroups(new Set());
     setBasket(new Map()); setSelectedKey(null); setHoverKey(null); setHighlightExt(null);
-    setTab('tree'); setSorting([{ id: 'size', desc: true }]);
+    setTab('tree'); setSorting([{ id: 'pct', desc: true }]);
     setDiffBase(null); setDiffBaseId(''); setCurrentSnap(null); currentSnapCacheRef.current = { rev: -1, snap: null };
     setIssues({ total: 0, items: [] }); setIssuesOpen(false);
     perfMark('ds:scan-start');
@@ -370,8 +520,9 @@ export default function App() {
     setSelectedKey(null); setHoverKey(null); setFocusIndex(0);
     currentSnapCacheRef.current = { rev: -1, snap: null };
     setDataRev((r) => r + 1);
+    await reloadTree();
     perfMark('ds:data-ready');
-  }, [loadSlices, showToast]);
+  }, [loadSlices, reloadTree, showToast]);
   const loadVolumeRef = useRef(null);
   loadVolumeRef.current = loadVolume;
 
@@ -585,7 +736,9 @@ export default function App() {
     } catch (e) { showToast('스냅샷 삭제 실패: ' + e.message, 'err'); }
   }, [diffBaseId, snapshots, refreshSnapshots, showToast]);
 
-  /* ── 목록 로드 (탭/폴더/검색/크기 기준/데이터 변경 시) ── */
+  /* ── 목록 로드 (탭/폴더/검색/크기 기준/데이터 변경 시) ──
+   * 트리 탭(검색 없음)은 treeModel.flattenTreeRows 가 동기적으로 계산하므로
+   * 여기서는 검색 결과/다른 탭만 백엔드에서 불러온다. */
   useEffect(() => {
     if (!stats || !backendRef.current) return undefined;
     const backend = backendRef.current;
@@ -616,6 +769,7 @@ export default function App() {
         hardlinkDup: ((n.flags || 0) & DS_FLAG.HARDLINK_DUPLICATE) !== 0,
         filesText: (extra && extra.filesText) || null,
         ageDays: extra && extra.ageDays != null ? extra.ageDays : null,
+        depth: 0, hasChildren: false, expanded: false, loadingKids: false, childCount: n.dir ? (n.childCount || 0) : 0,
       };
     };
 
@@ -639,28 +793,8 @@ export default function App() {
             newRows = items.map((n) => mkNodeRow(n, { sub: searchPath ? '' : dirOf(n.path) }));
             info = (<><b>{formatCount(items.length)}</b>개 결과 {parsed.advanced && chips.map((c) => <span className="qchip" key={c}>{c}</span>)} · {searchPath ? '경로' : '이름'} 검색</>);
           } else {
-            const res = await backend.getChildren(zoomNode, 0, 3000, 0);
-            const items = (res && res.items) || [];
-            const folderTotal = zoomNode === 0 ? total : (sliceSizeRef.current || total);
-            const parentPath = pathRef.current.map((s) => s.name).join('\\');
-            newRows = items.map((n) => {
-              const act = activeSize(n, sizeMode);
-              const fullPath = n.path || (parentPath ? parentPath + '\\' + n.name : n.name);
-              const hint = getSafetyHint({ path: fullPath, name: n.name, dir: !!n.dir, flags: n.flags || 0, cat: n.cat || 0 });
-              return {
-                key: nodeKey(n.i), kind: 'node', node: n, name: n.name, title: fullPath,
-                sub: '', path: fullPath,
-                size: act, logicalSize: n.size || 0, allocSize: n.alloc || 0,
-                files: n.dir ? n.files : null, pct: folderTotal > 0 ? (act / folderTotal) * 100 : 0,
-                dir: !!n.dir, color: colorForNode(n), cat: n.cat || 0, mtime: n.mtime || 0,
-                hint,
-                cloud: ((n.flags || 0) & DS_FLAG.CLOUD_RECALL) !== 0,
-                sparse: ((n.flags || 0) & DS_FLAG.SPARSE) !== 0,
-                hardlinkDup: ((n.flags || 0) & DS_FLAG.HARDLINK_DUPLICATE) !== 0,
-              };
-            });
-            const scopeName = pathRef.current.length ? pathRef.current[pathRef.current.length - 1].name : volumeRef.current;
-            info = (<><b>{scopeName}</b> 직계 {formatCount(items.length)}개 항목 · Enter/더블클릭으로 진입 · Space/D 바구니</>);
+            newRows = []; // 제자리 트리 행은 treeRows 메모가 계산
+            info = null;
           }
         } else if (tab === 'big') {
           const hints = toBackendHints(parsed, nowMs);
@@ -705,8 +839,7 @@ export default function App() {
                 key: 'f:' + f.path, kind: 'dupfile', path: f.path, name: f.name, title: f.path, sub: dirOf(f.path),
                 size: activeSize(f, sizeMode), logicalSize: f.size || 0, allocSize: f.alloc || 0,
                 files: null, pct: total > 0 ? (activeSize(f, sizeMode) / total) * 100 : 0,
-                dir: false, original: idx === 0, mtime: f.mtime || 0,
-                color: idx === 0 ? '#3ddc97' : '#f5b34a',
+                dir: false, original: idx === 0, mtime: f.mtime || 0, depth: 1,
                 hint: getSafetyHint({ path: f.path, name: f.name, dir: false, flags: f.flags || 0 }),
                 filesText: idx === 0 ? '원본 유지' : '사본',
               }));
@@ -717,11 +850,11 @@ export default function App() {
                 size: groupAct, logicalSize: g.size, allocSize: first.alloc || 0,
                 files: g.files.length, wasted, wastedVal: wasted,
                 pct: total > 0 ? (groupAct / total) * 100 : 0,
-                dir: false, color: '#f5b34a', hint: null, _kids: kids,
+                dir: true, hint: null, _kids: kids, depth: 0,
               };
             });
             groups.sort((a, b) => b.wasted - a.wasted);
-            newRows = groups;  // 그룹 헤더만 (사본 행은 _kids — applySorting 이 펼친다)
+            newRows = groups;
             const wastedAll = groups.reduce((s, g) => s + g.wasted, 0);
             info = (<>중복 그룹 <b>{formatCount(groups.length)}</b>개 · 회수 가능 <b>{formatBytes(wastedAll)}</b> · <b>원본 남기고 담기</b>로 사본 일괄 바구니</>);
           }
@@ -733,12 +866,11 @@ export default function App() {
             const items = diffData.items || [];
             newRows = items.map((it) => ({
               key: it.key, kind: 'diff', path: it.path, name: it.name, title: it.path, sub: dirOf(it.path),
-              size: Math.abs(it.delta), logicalSize: it.currentSize, allocSize: it.prevSize,
+              size: Math.abs(it.delta), logicalSize: it.currentSize, allocSize: it.currentSize,
               currentSize: it.currentSize, prevSize: it.prevSize, delta: it.delta, deltaVal: it.delta,
               deltaKind: it.kind, deltaText: formatDelta(it.delta), dir: !!it.dir,
               files: null, pct: total > 0 ? Math.min(100, (it.currentSize / total) * 100) : 0,
-              color: it.kind === 'decrease' || it.kind === 'removed' ? '#4cc2ff' : '#3ddc97',
-              mtime: 0,
+              mtime: 0, depth: 0,
             }));
             info = (<>기준 <b>{diffBase.name || diffBase.id}</b> 대비 변동 <b>{formatCount(items.length)}</b>건 · 증가 큰 순 · 현재 {formatCount((currentSnap && currentSnap.entries || []).length)}개 항목 추출</>);
           }
@@ -774,7 +906,7 @@ export default function App() {
                 size: pAct, logicalSize: p.size || 0, allocSize: p.alloc || 0, files: null,
                 pct: total > 0 ? (pAct / total) * 100 : 0,
                 dir: true, safety: p.safety || g.safety || 'caution', cat: p.cat || 0,
-                hint, filesText: hint.label,
+                hint, filesText: hint.label, depth: 1, mtime: 0,
               };
             }) : [];
             return {
@@ -783,7 +915,8 @@ export default function App() {
               orphan: !!g.orphan, confidence: g.confidence || 'unknown', safety: g.safety || 'caution',
               size, logicalSize: logical, allocSize: alloc, files: paths.length,
               pct: total > 0 ? (size / total) * 100 : 0,
-              dir: true, expanded, _kids: kids,
+              dir: true, expanded, _kids: kids, depth: 0, mtime: 0,
+              hint: getSafetyHint({ path: (paths[0] && paths[0].path) || '', name: g.name, dir: true, cat: (paths[0] && paths[0].cat) || 0 }),
             };
           });
           const orphanCount = groups.filter((g) => g.orphan).length;
@@ -802,7 +935,7 @@ export default function App() {
               key: 'x:' + it.ext, kind: 'ext', name: '.' + it.ext, ext: it.ext,
               size: act, logicalSize: it.size || 0, allocSize: it.alloc || 0, files: it.count || 0,
               pct: total > 0 ? (act / total) * 100 : 0,
-              cat: it.cat | 0, dir: false, color: extColor(it.ext, it.cat | 0),
+              cat: it.cat | 0, dir: false, color: extColor(it.ext, it.cat | 0), depth: 0, mtime: 0,
             };
           });
           info = (<>확장자 <b>{formatCount(list.length)}</b>개 · 크기순 · Enter/클릭으로 차트 강조</>);
@@ -823,7 +956,18 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stats, tab, zoomNode, query, parsedSearch, searchPath, expandedGroups, appdata, extStats, dataRev, sizeMode, oldDays, dupData, diffBase, diffData, diffLoading, currentSnap]);
 
-  /* ── 폴더 이동 ── */
+  /* 차트에서 선택한 노드가 트리에서 접혀 있으면 조상 폴더를 펼쳐 행을 드러낸다 */
+  useEffect(() => {
+    const key = pendingFocusKeyRef.current;
+    if (!key) return;
+    const idx = rowsRef.current.findIndex((r) => r.key === key);
+    if (idx >= 0) {
+      pendingFocusKeyRef.current = null;
+      setFocusIndex(idx);
+    }
+  }, [rows]);
+
+  /* ── 폴더(차트 범위) 이동 ── */
   const rebuildPath = useCallback(async (idx) => {
     const backend = backendRef.current;
     const chain = [];
@@ -882,7 +1026,10 @@ export default function App() {
         size: row.logicalSize || 0, alloc: row.allocSize || 0, cat: 0,
         safety: toBasketSafety(row.hint && row.hint.level),
       };
-    } else entry = entryFromNode(row.node);
+    } else {
+      entry = entryFromNode(row.node);
+      if (entry && row.path && !entry.path) entry.path = row.path;
+    }
     if (!entry) return;
     setBasket((prev) => {
       const next = new Map(prev);
@@ -975,6 +1122,7 @@ export default function App() {
           setSlices(sl);
           currentSnapCacheRef.current = { rev: -1, snap: null };
           setDataRev((r) => r + 1);
+          await reloadTree();
         } else {
           showToast('변경 사항을 반영하려고 다시 스캔합니다…', 'ok', 2200);
           setTimeout(() => startScan(volumeRef.current), 700);
@@ -985,7 +1133,7 @@ export default function App() {
     } finally {
       setBasketBusy(false);
     }
-  }, [basketBusy, loadSlices, showToast, startScan]);
+  }, [basketBusy, loadSlices, showToast, startScan, reloadTree]);
 
   /* ── 시각화 상호작용 ── */
   const onHover = useCallback((info) => {
@@ -1004,8 +1152,24 @@ export default function App() {
     setSelectedKey(key);
     hideTooltip();
     const idx = rowsRef.current.findIndex((r) => r.key === key);
-    if (idx >= 0) setFocusIndex(idx);
-  }, [hideTooltip]);
+    if (idx >= 0) { setFocusIndex(idx); return; }
+    // 트리에서 접혀 있으면 조상 폴더를 펼쳐 드러낸다
+    if (node.i != null && tabRef.current === 'tree') {
+      pendingFocusKeyRef.current = key;
+      (async () => {
+        const chain = await rebuildPath(node.i);
+        if (!chain || chain.length < 2) return;
+        let changed = false;
+        const next = new Set(treeExpandedRef.current);
+        for (let k = 0; k < chain.length - 1; k++) {
+          const anc = chain[k].i;
+          if (!next.has(anc)) { next.add(anc); changed = true; }
+          if (!treeChildrenRef.current.has(anc)) await ensureTreeChildren(anc);
+        }
+        if (changed) { treeExpandedRef.current = next; setTreeExpanded(next); }
+      })();
+    }
+  }, [hideTooltip, rebuildPath, ensureTreeChildren]);
 
   const onChartDblClick = useCallback((node) => {
     if (node && node.dir && !node.other) zoomTo(node.i);
@@ -1013,6 +1177,7 @@ export default function App() {
 
   const onView = useCallback((v) => {
     if (v === 'treemap') perfMark('ds:treemap-click');
+    if (v === 'sunburst') perfMark('ds:sunburst-click');
     setView(v);
   }, []);
 
@@ -1025,7 +1190,7 @@ export default function App() {
     setTab(t);
     setFocusIndex(0);
     setSelectedKey(null);
-    setSorting([{ id: 'size', desc: true }]);
+    setSorting(t === 'diff' ? [{ id: 'logical', desc: true }] : [{ id: 'pct', desc: true }]);
   }, []);
 
   const onSizeMode = useCallback((m) => {
@@ -1048,15 +1213,12 @@ export default function App() {
   const onRowDblClick = useCallback((idx) => {
     const row = rowsRef.current[idx];
     if (!row) return;
-    if (row.kind === 'node' && row.node && row.node.dir && !row.node.other) zoomTo(row.node.i);
-    else if (row.kind === 'group') {
-      setExpandedGroups((prev) => {
-        const next = new Set(prev);
-        if (next.has(row.group.id)) next.delete(row.group.id); else next.add(row.group.id);
-        return next;
-      });
+    if (row.kind === 'node' && row.node && row.node.dir) {
+      if (row.hasChildren) toggleTreeExpand(row.node.i); // 제자리 펼침/접힘
+    } else if (row.kind === 'group') {
+      toggleExpandedGroup(row.group.id);
     } else if (row.kind === 'path' && row.pathItem && row.pathItem.i != null) zoomTo(row.pathItem.i);
-  }, [zoomTo]);
+  }, [zoomTo, toggleTreeExpand, toggleExpandedGroup]);
 
   const onRowHover = useCallback((idx) => {
     if (idx == null) {
@@ -1071,15 +1233,10 @@ export default function App() {
   const onCaretClick = useCallback((idx) => {
     const row = rowsRef.current[idx];
     if (!row) return;
-    if (row.kind === 'node' && row.node && row.node.dir && !row.node.other) zoomTo(row.node.i);
-    else if (row.kind === 'group') {
-      setExpandedGroups((prev) => {
-        const next = new Set(prev);
-        if (next.has(row.group.id)) next.delete(row.group.id); else next.add(row.group.id);
-        return next;
-      });
-    } else if (row.kind === 'path' && row.pathItem && row.pathItem.i != null) zoomTo(row.pathItem.i);
-  }, [zoomTo]);
+    if (row.kind === 'node' && row.node && row.node.dir && row.hasChildren) toggleTreeExpand(row.node.i);
+    else if (row.kind === 'group') toggleExpandedGroup(row.group.id);
+    else if (row.kind === 'path' && row.pathItem && row.pathItem.i != null) zoomTo(row.pathItem.i);
+  }, [toggleTreeExpand, toggleExpandedGroup, zoomTo]);
 
   const onRowBasket = useCallback((idx) => {
     const row = rowsRef.current[idx];
@@ -1123,7 +1280,7 @@ export default function App() {
     }
   }, [showToast]);
 
-  /* ── 브레드크럼 ── */
+  /* ── 브레드크럼(차트 범위) ── */
   const onCrumb = useCallback((idx) => {
     const seg = pathRef.current[idx];
     if (seg && seg.i !== zoomNodeRef.current) zoomTo(seg.i);
@@ -1160,7 +1317,27 @@ export default function App() {
     if (backend) backend.cancelScan();
   }, []);
 
-  /* ── 키보드 내비게이션 (ncdu 스타일) ── */
+  /* ── 분할 리사이저 (상단 목록 ↔ 하단 차트 높이 조절) ── */
+  const onSplitDown = useCallback((ev) => {
+    ev.preventDefault();
+    const box = splitRef.current;
+    if (!box) return;
+    const move = (e) => {
+      const r = box.getBoundingClientRect();
+      if (!(r.height > 0)) return;
+      const pct = ((e.clientY - r.top) / r.height) * 100;
+      setSplitPct(Math.max(25, Math.min(80, Math.round(pct * 10) / 10)));
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  }, []);
+  const resetSplit = useCallback(() => setSplitPct(DEFAULT_SPLIT), []);
+
+  /* ── 키보드 내비게이션 (ncdu 스타일 + WizTree 펼침) ── */
   useEffect(() => {
     const onKey = (ev) => {
       const t = ev.target;
@@ -1204,19 +1381,30 @@ export default function App() {
         const row = list[focusIndexRef.current];
         if (!row) return;
         ev.preventDefault();
-        if (row.kind === 'node' && row.node && row.node.dir && !row.node.other) zoomTo(row.node.i);
-        else if (row.kind === 'group') {
-          setExpandedGroups((prev) => {
-            const next = new Set(prev);
-            if (next.has(row.group.id)) next.delete(row.group.id); else next.add(row.group.id);
-            return next;
-          });
-        } else if (row.kind === 'path' && row.pathItem && row.pathItem.i != null) zoomTo(row.pathItem.i);
-        else if (row.kind === 'ext') setHighlightExt((prev) => (prev === row.ext ? null : row.ext));
+        if (row.kind === 'node' && row.node && row.node.dir && row.hasChildren) {
+          if (key === 'ArrowRight' && row.expanded) {
+            const nextIdx = focusIndexRef.current + 1;
+            if (nextIdx < list.length && (list[nextIdx].depth || 0) > (row.depth || 0)) {
+              setFocusIndex(nextIdx);
+              setSelectedKey(list[nextIdx].key);
+            }
+          } else {
+            toggleTreeExpand(row.node.i);
+          }
+        } else if (row.kind === 'group') {
+          toggleExpandedGroup(row.group.id);
+        } else if (row.kind === 'path' && row.pathItem && row.pathItem.i != null) {
+          zoomTo(row.pathItem.i);
+        } else if (row.kind === 'ext') setHighlightExt((prev) => (prev === row.ext ? null : row.ext));
         return;
       }
       if (key === 'ArrowLeft' || key === 'Backspace') {
         ev.preventDefault();
+        const row = list[focusIndexRef.current];
+        if (key === 'ArrowLeft' && row && row.kind === 'node' && row.hasChildren && row.expanded) {
+          toggleTreeExpand(row.node.i);
+          return;
+        }
         if (pathRef.current.length > 1) zoomUp();
         return;
       }
@@ -1229,13 +1417,14 @@ export default function App() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onSearchChange, startScan, toggleBasketRow, zoomTo, zoomUp, issuesOpen]);
+  }, [onSearchChange, startScan, toggleBasketRow, zoomTo, zoomUp, issuesOpen, toggleTreeExpand, toggleExpandedGroup]);
 
   /* ── 디버그/측정용 상태 노출 ── */
   if (typeof window !== 'undefined') {
     window.__dsDebug = {
       getState: () => ({
         mode: modeRef.current, scanning: scanningRef.current, tab, view, zoomNode, sizeMode,
+        theme, splitPct,
         rowCount: rowsRef.current.length, basketSize: basketRef.current.size,
         focusIndex: focusIndexRef.current, search: query, highlightExt: highlightExtRef.current,
         parsedSearch: describeQuery(parsedSearch),
@@ -1249,12 +1438,18 @@ export default function App() {
         stats: stats ? { files: stats.files, dirs: stats.dirs, nodes: stats.nodes, logical: stats.logical, alloc: stats.alloc, elapsedMs: stats.elapsedMs, mode: stats.mode } : null,
         activeTotal: stats ? activeSize(stats, sizeMode) : 0,
         path: pathRef.current,
+        treeRootLoaded: treeChildrenRef.current.has(0),
+        treeParents: treeChildrenRef.current.size,
+        treeExpanded: Array.from(treeExpandedRef.current),
+        sortId: sorting[0] ? sorting[0].id : null,
+        sortDesc: sorting[0] ? !!sorting[0].desc : null,
       }),
-      getRows: (n) => rowsRef.current.slice(0, n || 5).map((r) => ({ kind: r.kind, name: r.name, path: r.path, size: r.size, delta: r.delta, deltaKind: r.deltaKind })),
+      getRows: (n) => rowsRef.current.slice(0, n || 5).map((r) => ({
+        kind: r.kind, name: r.name, path: r.path, size: r.size, depth: r.depth,
+        hasChildren: r.hasChildren, expanded: r.expanded, delta: r.delta, deltaKind: r.deltaKind,
+      })),
     };
   }
-
-  const scopeLabel = path.length ? path[path.length - 1].name : volume;
 
   let extras = null;
   if (tab === 'old') {
@@ -1296,6 +1491,8 @@ export default function App() {
     );
   }
 
+  const listLoadingEffective = treeMode ? (!!stats && !treeChildren.has(0)) : listLoading;
+
   return (
     <div id="app">
       <TopBar
@@ -1308,45 +1505,23 @@ export default function App() {
         sizeMode={sizeMode} onSizeMode={onSizeMode} activeTotal={activeTotal}
         issuesTotal={issues.total} onShowIssues={() => setIssuesOpen(true)}
         onExport={onExport} exportBusy={exportBusy}
+        theme={theme} onToggleTheme={onToggleTheme}
       />
 
-      <div className="crumbbar" id="crumbbar">
-        <span className="crumb-label">위치</span>
-        <nav className="breadcrumb" aria-label="현재 경로">
-          {path.map((seg, idx) => (
-            <React.Fragment key={idx + ':' + seg.i}>
-              {idx > 0 && <span className="crumb-sep">›</span>}
-              <button
-                type="button"
-                className={'crumb' + (idx === path.length - 1 ? ' current' : '')}
-                data-crumb={idx}
-                title={seg.name}
-                onClick={() => onCrumb(idx)}
-              >{idx === 0 ? (seg.name || volume) : seg.name}</button>
-            </React.Fragment>
-          ))}
-        </nav>
-        <button
-          type="button"
-          className={'btn ghost small' + (path.length <= 1 ? ' hidden' : '')}
-          id="zoomUpBtn"
-          title="상위 폴더로 (← / Backspace)"
-          onClick={zoomUp}
-        >↑ 상위로</button>
-        <span className="crumb-hint" id="crumbHint">
-          {sizeMode === 'alloc' ? '할당 크기(Size on Disk) 기준' : '논리 크기 기준'} · ↑↓ 이동 · Enter/→ 진입 · ←/Backspace 상위 · Space/D 바구니 · Ctrl+F 검색
-        </span>
-      </div>
+      <TabBar
+        tab={tab}
+        onTab={onTab}
+        appdataCount={(appdata && appdata.groups && appdata.groups.length) || 0}
+        dupCount={dupData ? dupData.groupCount : 0}
+        listInfo={effectiveInfo}
+      />
 
-      <main className="workspace" id="workspace">
+      <main className="main-split" id="workspace" ref={splitRef} style={{ '--split': splitPct + '%' }}>
         <ListPanel
           rows={rows}
           tab={tab}
-          onTab={onTab}
-          appdataCount={(appdata && appdata.groups && appdata.groups.length) || 0}
-          dupCount={dupData ? dupData.groupCount : 0}
-          listInfo={listInfo}
-          loading={listLoading}
+          listInfo={effectiveInfo}
+          loading={listLoadingEffective}
           sorting={sorting}
           onSortingChange={onSortingChange}
           focusIndex={focusIndex}
@@ -1362,6 +1537,17 @@ export default function App() {
           extras={extras}
         />
 
+        <div
+          className="split-resizer"
+          id="splitResizer"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="목록과 차트 높이 조절"
+          title="드래그로 목록/차트 높이 조절 · 더블클릭: 56% 초기화"
+          onPointerDown={onSplitDown}
+          onDoubleClick={resetSplit}
+        />
+
         <ChartPanel
           view={view}
           onView={onView}
@@ -1369,6 +1555,7 @@ export default function App() {
           stats={stats}
           totalSize={activeTotal}
           sizeMode={sizeMode}
+          theme={theme}
           extStats={viewExtStats}
           highlightExt={highlightExt}
           onToggleExt={onToggleExt}
@@ -1378,6 +1565,9 @@ export default function App() {
           onChartClick={onChartClick}
           onChartDblClick={onChartDblClick}
           onCenterClick={zoomUp}
+          path={path}
+          onCrumb={onCrumb}
+          zoomUp={zoomUp}
         />
       </main>
 

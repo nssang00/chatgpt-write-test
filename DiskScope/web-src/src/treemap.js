@@ -1,6 +1,6 @@
-/* treemap.js — d3-hierarchy treemap()(Squarified) 레이아웃 계산 + Canvas 2D 고속 드로잉 */
+/* treemap.js — d3-hierarchy treemap()(Squarified) 레이아웃 계산 + Canvas 2D 차분한 플랫 드로잉 */
 import { hierarchy, treemap, treemapSquarify } from 'd3-hierarchy';
-import { colorForNode, shade, rgba, formatBytes } from './format.js';
+import { colorForNode, extColor, formatBytes, getPalette, rgba, shade } from './format.js';
 
 const FONT = '"Segoe UI", "Malgun Gothic", "Noto Sans KR", sans-serif';
 export const HEADER_H = 17;
@@ -55,12 +55,12 @@ export function buildTreemapLayout(slice, width, height) {
     .size([W, H])
     .tile(treemapSquarify)
     .round(false)
-    .paddingOuter(2)
-    .paddingInner(2)
+    .paddingOuter(3)
+    .paddingInner(3)
     .paddingTop((n) => (n.depth >= 1 && n.children && n.children.length ? HEADER_H : 0))
-    .paddingLeft((n) => (n.depth >= 1 && n.children && n.children.length ? 2 : 0))
-    .paddingRight((n) => (n.depth >= 1 && n.children && n.children.length ? 2 : 0))
-    .paddingBottom((n) => (n.depth >= 1 && n.children && n.children.length ? 2 : 0));
+    .paddingLeft((n) => (n.depth >= 1 && n.children && n.children.length ? 3 : 0))
+    .paddingRight((n) => (n.depth >= 1 && n.children && n.children.length ? 3 : 0))
+    .paddingBottom((n) => (n.depth >= 1 && n.children && n.children.length ? 3 : 0));
   layout(root);
 
   const entries = [];
@@ -100,6 +100,8 @@ export function hitTestTreemap(layout, x, y) {
 
 export function drawTreemap(ctx, layout, opts) {
   const W = opts.width || 0, H = opts.height || 0, dpr = opts.dpr || 1;
+  const theme = opts.theme === 'dark' ? 'dark' : 'light';
+  const p = getPalette(theme);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
   if (!layout) return;
@@ -112,105 +114,92 @@ export function drawTreemap(ctx, layout, opts) {
     const { x, y, w, h } = e;
     if (w <= 0.5 || h <= 0.5) continue;
     const node = e.node;
-    const base = colorForNode(node);
+    const base = e.isOther ? p.otherNode : colorForNode(node, theme);
     const isDir = !!node.dir && !e.isOther;
-    const glow = hlExt && node.ext === hlExt && !isDir;
-    const dimmed = hlExt && !glow;
+    const isFileMatch = hlExt && !isDir && node.ext === hlExt;
+    const dimmed = hlExt && !isFileMatch;
 
     ctx.save();
-    ctx.globalAlpha = dimmed ? 0.22 : 1;
+    ctx.globalAlpha = dimmed ? 0.25 : 1;
 
     if (e.hasChildren) {
-      ctx.fillStyle = rgba(shade(base, -0.62), 0.94);
-      roundRectPath(ctx, x, y, w, h, 4);
+      // 폴더 컨테이너 — 깔끔한 플랫 서피스 + 얇은 단색 테두리
+      ctx.fillStyle = base;
+      roundRectPath(ctx, x, y, w, h, 3);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+      ctx.strokeStyle = p.boxStroke;
       ctx.lineWidth = 1;
       ctx.stroke();
-      if (e.header > 0) {
-        ctx.fillStyle = rgba(shade(base, -0.35), 0.85);
-        roundRectPath(ctx, x, y, w, e.header, 4);
-        ctx.fill();
-      }
       if (w >= 58 && e.header >= 14) {
         ctx.save();
-        roundRectPath(ctx, x, y, w, h, 4);
+        roundRectPath(ctx, x, y, w, h, 3);
         ctx.clip();
-        ctx.font = '700 11px ' + FONT;
+        const cy = y + e.header / 2 + 0.5;
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = 'rgba(255,255,255,0.92)';
+        ctx.textAlign = 'left';
+        ctx.font = '600 11px ' + FONT;
         let nameMax = w - 12;
         const sizeTxt = formatBytes(node.size);
         let showSize = false;
-        if (w >= 150) { showSize = true; nameMax = w - 18 - ctx.measureText(sizeTxt).width; }
-        ctx.fillText(ellipsis(ctx, node.name, Math.max(10, nameMax)), x + 6, y + e.header / 2 + 0.5);
+        if (w >= 150) { showSize = true; nameMax = w - 20 - ctx.measureText(sizeTxt).width; }
+        ctx.fillStyle = p.text;
+        ctx.fillText(ellipsis(ctx, node.name, Math.max(10, nameMax)), x + 6, cy);
         if (showSize) {
-          ctx.font = '600 10.5px ' + FONT;
-          ctx.fillStyle = 'rgba(255,255,255,0.62)';
+          ctx.font = '400 10.5px ' + FONT;
+          ctx.fillStyle = p.textSub;
           ctx.textAlign = 'right';
-          ctx.fillText(sizeTxt, x + w - 6, y + e.header / 2 + 0.5);
+          ctx.fillText(sizeTxt, x + w - 6, cy);
         }
         ctx.restore();
       }
+      if (isFileMatch) {
+        ctx.strokeStyle = p.accent;
+        ctx.lineWidth = 1.4;
+        roundRectPath(ctx, x + 0.7, y + 0.7, w - 1.4, h - 1.4, 3);
+        ctx.stroke();
+      }
     } else {
       let fill = base;
-      if (e.isOther) fill = '#2a3746';
-      else if (isDir) fill = shade(base, -0.18);
-      if (isDir || e.isOther) {
-        ctx.fillStyle = fill;
-      } else {
-        const g = ctx.createLinearGradient(0, y, 0, y + Math.max(h, 6));
-        g.addColorStop(0, shade(fill, 0.10));
-        g.addColorStop(1, shade(fill, -0.10));
-        ctx.fillStyle = g;
-      }
-      roundRectPath(ctx, x, y, w, h, Math.min(3, w / 4, h / 4));
+      if (isDir) fill = shade(base, theme === 'dark' ? -0.05 : -0.03);
+      ctx.fillStyle = fill;
+      roundRectPath(ctx, x, y, w, h, 2.5);
       ctx.fill();
-      if (!isDir && !e.isOther) {
-        ctx.strokeStyle = 'rgba(0,0,0,0.25)';
-        ctx.lineWidth = 0.6;
-        ctx.stroke();
-      }
-      if (glow) {
-        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-      }
+      ctx.strokeStyle = isFileMatch ? p.accent : p.boxStroke;
+      ctx.lineWidth = isFileMatch ? 1.4 : 0.8;
+      ctx.stroke();
+
       if (!e.isOther) {
         if (w >= 44 && h >= 17) {
           ctx.save();
-          roundRectPath(ctx, x, y, w, h, 3);
+          roundRectPath(ctx, x, y, w, h, 2.5);
           ctx.clip();
           const padX = 5;
           const cx = x + padX, cy = y + 11.5;
           const showSize = h >= 32 && w >= 56;
           ctx.textBaseline = 'middle';
+          ctx.textAlign = 'left';
           ctx.font = '600 11px ' + FONT;
-          const nm = ellipsis(ctx, node.name, w - padX * 2);
-          ctx.fillStyle = 'rgba(0,0,0,0.45)';
-          ctx.fillText(nm, cx + 0.5, cy + 0.5);
-          ctx.fillStyle = 'rgba(255,255,255,0.94)';
-          ctx.fillText(nm, cx, cy);
+          ctx.fillStyle = p.text;
+          ctx.fillText(ellipsis(ctx, node.name, w - padX * 2), cx, cy);
           if (showSize) {
-            ctx.font = '600 10.5px ' + FONT;
-            ctx.fillStyle = 'rgba(0,0,0,0.4)';
-            ctx.fillText(formatBytes(node.size), cx + 0.5, cy + 14.5);
-            ctx.fillStyle = 'rgba(255,255,255,0.70)';
+            ctx.font = '400 10.5px ' + FONT;
+            ctx.fillStyle = p.textSub;
             ctx.fillText(formatBytes(node.size), cx, cy + 14);
           }
           ctx.restore();
         }
       } else if (w >= 52 && h >= 20) {
         ctx.save();
-        roundRectPath(ctx, x, y, w, h, 3);
+        roundRectPath(ctx, x, y, w, h, 2.5);
         ctx.clip();
         ctx.font = '600 11px ' + FONT;
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = 'rgba(255,255,255,0.62)';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = p.textSub;
         ctx.fillText(ellipsis(ctx, node.name, w - 10), x + 5, y + 12);
         if (h >= 32) {
-          ctx.fillStyle = 'rgba(255,255,255,0.42)';
-          ctx.font = '600 10.5px ' + FONT;
+          ctx.fillStyle = p.textSub;
+          ctx.font = '400 10.5px ' + FONT;
           ctx.fillText(formatBytes(node.size), x + 5, y + 25);
         }
         ctx.restore();
@@ -219,17 +208,20 @@ export function drawTreemap(ctx, layout, opts) {
     ctx.restore();
   }
 
-  // 선택/호버 테두리
+  // 선택/호버 테두리 — 얇은 단일 톤
   const drawFocus = (key, color, lw) => {
     const e = layout.byKey.get(key);
     if (!e) return;
     ctx.save();
     ctx.strokeStyle = color;
     ctx.lineWidth = lw;
-    roundRectPath(ctx, e.x + 0.75, e.y + 0.75, e.w - 1.5, e.h - 1.5, 3);
+    roundRectPath(ctx, e.x + 1, e.y + 1, e.w - 2, e.h - 2, 3);
     ctx.stroke();
     ctx.restore();
   };
-  if (hover && hover !== selected) drawFocus(hover, 'rgba(255,255,255,0.9)', 1.6);
-  if (selected) drawFocus(selected, '#4cc2ff', 2.5);
+  if (hover && hover !== selected) drawFocus(hover, p.hoverStroke, 1.5);
+  if (selected) drawFocus(selected, p.accent, 1.8);
+
+  // 범례용 extColor 재노출 방지(미사용 경고 방지)
+  void rgba; void extColor;
 }

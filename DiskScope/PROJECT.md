@@ -30,12 +30,14 @@
 | 6 | **읽기 실패 배너·모달** | `core/src/win32_fallback_scanner.cpp`(스캔 중 건너뛴 폴더 기록), `scan_context.hpp(ScanIssue)`, `scanner_api.h(ds_get_scan_issues)`, `components/IssuesModal.jsx`, `TopBar.jsx` | 권한 오류 등으로 건너뛴 폴더 수를 `ds_get_scan_issues`(최대 200개 저장+전체 수)로 집계 → 상단 `⚠ 읽기 실패 N개 · 상세 보기` → 모달 목록 + 비관리자면 `관리자로 다시 재스캔` 버튼. |
 | 7 | **결과 내보내기 (CSV/JSON)** | `web-src/src/exportRows.js`, `TopBar.jsx`(내보내기 메뉴), `MainWindow.xaml.cs(saveExport)`, `ShellActions.cs(WriteTextFile)`, `mock_data.js(saveExport)` | 현재 보이는 목록을 CSV(UTF-8 BOM, CRLF) 또는 JSON으로 저장. 네이티브는 저장 대화상자(`SaveFileDialog`), 데모는 Blob 다운로드. |
 
-## 2. UX 설계 (Baobab + DaisyDisk 하이브리드)
-- **기본 뷰**: Baobab식 미니멀 4컬럼 테이블 — `폴더/이름`(차트와 1:1 컬러 점 + AppData 신뢰도/고아 배지) · `%`(막대+수치) · `크기` · `파일 수`. TanStack Table(정렬·헤더) + TanStack Virtual(가상 스크롤) 사용.
-- **우측 차트**: 기본 **Sunburst**(d3 `partition()`), 토글로 **Treemap**(d3 `treemap()`/Squarified). 레이아웃은 d3-hierarchy, 그리기는 고속 Canvas 2D. 양방향 연동(호버/선택 하이라이트, 더블클릭 줌인, 중앙 원 클릭 상위 이동).
-- **탭**: `폴더 트리`(기본) · `큰 파일` · `오래된 파일` · `중복` · `스냅샷` · `앱(AppData)` · `확장자` + 즉시 검색(이름/경로, v3 고급 문법) + 브레드크럼.
-- **키보드(ncdu 스타일)**: `↑/↓` 이동, `Enter`/`→` 하위 진입(또는 그룹 펼치기·확장자 강조), `←`/`Backspace` 상위 이동, `d`/`Space` 삭제 바구니 담기/빼기, `Ctrl+F` 검색, `F5` 재스캔, `Esc` 해제/상위.
-- **하단 DaisyDisk 바구니**: 담은 항목의 `N개 항목 · X.XX GB 확보 예정`·안전도 배지 확인, 칩별 개별 제외, `비우기`, `휴지통으로 이동`(확인 대화상자 → `moveToRecycleBin` 브리지 → 데모는 즉시 갱신, 네이티브는 자동 재스캔).
+## 2. UX 설계 (v4 — 차분한 WizTree형 상하 분할 + 라이트/다크 테마)
+- **상단 슬림 바(44px)**: `DiskScope` 브랜드, 드라이브 선택, 즉시 검색(이름↔경로, 고급 문법), `논리 | 할당` 토글, 테마 토글(`prefers-color-scheme` 초기값 + `localStorage` 저장), 내보내기(CSV/JSON) 메뉴, 다시 스캔/관리자 재실행, 스캔·파일 수·총 용량·읽기 실패 배지.
+- **밑줄형 탭 바**: `폴더 트리`(기본) · `큰 파일` · `오래된 파일` · `중복 (N)` · `스냅샷` · `앱 (AppData)` · `확장자` + 우측 한 줄 요약(`#listInfo`).
+- **상하 분할(목록 56% / 차트 44%)**: 드래그 리사이저(`#splitResizer`, 더블클릭 56% 초기화).
+- **WizTree형 제자리 펼침 트리**: `treeModel.js` 가 폴더별 `getChildren` 캐시와 펼침 집합으로 깊이 우선 평탄화(형제끼리 정렬). 6컬럼 `이름`(들여쓰기 가이드선 + `▸/▾` + SVG 아이콘 + 톤다운 배지) · `% 점유`(단일 톤 막대) · `논리 크기` · `할당 크기` · `수정일` · `파일 수`. TanStack Table(정렬) + TanStack Virtual(가상 스크롤). caret/더블클릭/Enter 로 제자리 펼침·접힘.
+- **하단 파노라마 차트**: 기본 **Treemap** ↔ **Sunburst** (`d3-hierarchy` + Canvas 2D), 차분한 저채도 팔레트(라이트/다크 각각), 클릭 가능한 차트 브레드크럼·`↑ 상위로`, 더블클릭 확대, 트리/목록과 양방향 선택. 하단 확장자 범례 클릭 → 강조.
+- **하단 고정 액션 바**: 담은 항목의 `N개 항목 · X.XX GB 확보 예정`·안전도 배지·칩, `비우기`, 플랫한 `휴지통으로 이동`(확인 → `moveToRecycleBin` → 데모 즉시 갱신 / 네이티브 자동 재스캔).
+- **키보드(ncdu 스타일)**: `↑/↓` 이동, `Enter`/`→` 폴더 펼치기(펼쳐진 폴더에서 `→` 첫 자식), `←` 접기/상위, `d`/`Space` 담기/빼기, `Ctrl+F` 검색, `F5` 재스캔, `Esc` 해제.
 - **브리지 계약 유지**: `window.chrome.webview.postMessage({id, cmd, payload})` / `{id, ok, data}` / `scanProgress` 이벤트, `getChildren·search·getTreemapSlice·getExtensionStats·getAppDataMap·getNodePath·moveToRecycleBin·restartAsAdmin` 등 기존 C# `MainWindow.xaml.cs` 명령을 그대로 사용. `ScannerCore.dll`이 없거나 브라우저 단독 실행이면 `mock_data.js` 데모 백엔드로 자동 전환.
 
 ## 3. 빌드 · 테스트 명령
@@ -85,17 +87,18 @@ DiskScope/
 │  ├─ build.mjs                    # esbuild 번들 스크립트 → ../web/
 │  ├─ index.html                   # 템플릿(부트 스플래시 + mock_data/app.js defer)
 │  └─ src/
-│     ├─ main.jsx / App.jsx        # 상태·데이터 로딩·키보드·바구니 오케스트레이션
+│     ├─ main.jsx / App.jsx        # 상태·데이터 로딩·키보드·바구니·v3/v4 오케스트레이션
+│     ├─ treeModel.js              # v4 제자리 펼침 트리 평탄화·형제 정렬 (순수, node --test)
 │     ├─ bridge.js                 # WebView2 postMessage 브리지 + 데모 폴백
-│     ├─ format.js                 # 팔레트/포맷/안전도 (차트·목록 공용)
+│     ├─ format.js                 # v4 라이트/다크 테마 팔레트·포맷·안전도 (차트·목록 공용)
 │     ├─ searchQuery.js            # v3 고급 검색 파서/매처 (순수, node --test)
 │     ├─ snapshotDiff.js           # v3 스냅샷 빌드·Diff (순수)
 │     ├─ safetyHints.js            # v3 삭제 안전도 규칙·설명 (순수)
 │     ├─ exportRows.js             # v3 CSV(UTF-8 BOM)/JSON 변환 (순수)
 │     ├─ sunburst.js / treemap.js  # d3-hierarchy 레이아웃 + Canvas 2D 렌더러
 │     ├─ perf.js                   # 로딩 단계 Performance mark
-│     ├─ styles.css                # 모던 다크 데스크톱 톤
-│     └─ components/               # TopBar, ListPanel(TanStack), ChartPanel/ChartCanvas, BasketBar, ScanOverlay, ToastHost, TabExtras(Old/Diff/Dup), IssuesModal
+│     ├─ styles.css                # v4 차분한 플랫 유틸리티 (라이트/다크 CSS 변수)
+│     └─ components/               # TopBar, TabBar, ListPanel(TanStack 트리), ChartPanel/ChartCanvas, BasketBar, ScanOverlay, ToastHost, TabExtras(Old/Diff/Dup), IssuesModal
 │  └─ test/                        # v3 Node 단위 테스트 (node --test)
 └─ web/                            # esbuild 산출물 (커밋됨) + mock_data.js(데모 백엔드)
 ```

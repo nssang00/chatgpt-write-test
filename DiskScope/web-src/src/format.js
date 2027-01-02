@@ -1,4 +1,4 @@
-/* format.js — 공용 상수·포맷·팔레트 (Baobab/DaisyDisk UI 전반에서 공유) */
+/* format.js — 공용 상수·포맷·테마 팔레트 (v4 차분한 WizTree형 UI 전반에서 공유) */
 
 export const CAT = {
   INSTALLER: 1, TEMP: 2, DEV: 4, APPDATA: 8, SYSTEM: 16, MEDIA: 32, ARCHIVE: 64,
@@ -36,24 +36,73 @@ export function formatPct(p) {
   return '0%';
 }
 
-/* ---- 색상 팔레트 (분류 비트 기반, Sunburst/Treemap/목록 점 1:1 공유) ---- */
-export const PAL = {
-  INSTALLER: '#3fa9f5',
-  DISKIMAGE: '#6c7ff2',
-  MEDIA: '#e0609f',
-  ARCHIVE: '#e8a43a',
-  DOCUMENT: '#4fc47a',
-  TEMP: '#f08046',
-  DEV: '#22bfae',
-  DEVB: '#8e9cb0',
-  SYSTEM: '#6b7c92',
-  APPDATA: '#8b7cf6',
-  ORPHAN: '#ef5b6e',
-  OTHER: '#5a7da6',
-  DIR: '#3f5a7c',
+/** mtime(ms) → YYYY-MM-DD (로컬 날짜). 값이 없으면 '—' */
+export function formatDate(ms) {
+  const n = Number(ms) || 0;
+  if (n <= 0) return '—';
+  const d = new Date(n);
+  if (Number.isNaN(d.getTime())) return '—';
+  const p = (x) => String(x).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+/* ---- 테마 팔레트 (v4 차분한 무채색·저채도 유틸리티 톤) ----
+ * 라이트: Windows 탐색기 / WizTree 톤의 밝은 회색·파스텔
+ * 다크 : 무채색 유틸리티 톤의 어두운 슬레이트
+ * Sunburst/Treemap/목록이 1:1 로 공유한다. */
+export const THEME_PAL = {
+  light: {
+    cats: {
+      INSTALLER: '#c5d5e7', DISKIMAGE: '#cccee6', MEDIA: '#ddc9d5', ARCHIVE: '#e1d2b8',
+      DOCUMENT: '#c5dacc', TEMP: '#e4cebd', DEV: '#bdd6d2', DEVB: '#cfd4db',
+      SYSTEM: '#d2d2ce', APPDATA: '#d0cfe0', ORPHAN: '#e2c7c7', OTHER: '#d6dae0',
+    },
+    dirs: ['#dbe5f1', '#d7e2e8', '#e2e6ec', '#dbe7e2', '#e3e8ef', '#e8e8e6', '#dcdcd8', '#e1e3e6'],
+    otherNode: '#e2e5ea',
+    chartBg: '#f1f3f6', chartBorder: '#cbd2dc', boxStroke: '#cbd2dc',
+    text: '#1f2328', textSub: '#4b5563',
+    sectorStroke: '#ffffff', boxFillAlpha: 1,
+    accent: '#2f5f9e', accentSoft: '#edf2f9',
+    hoverStroke: '#1f2328',
+    centerBg: '#ffffff', centerBorder: '#cbd2dc', centerTitle: '#1f2328', centerSub: '#6b7280', centerValue: '#2f5f9e',
+  },
+  dark: {
+    cats: {
+      INSTALLER: '#2e3948', DISKIMAGE: '#34334a', MEDIA: '#3a2f3b', ARCHIVE: '#3a3427',
+      DOCUMENT: '#2a3531', TEMP: '#3a2f26', DEV: '#263a3a', DEVB: '#30343c',
+      SYSTEM: '#303033', APPDATA: '#32313f', ORPHAN: '#3d2c2e', OTHER: '#2d3138',
+    },
+    dirs: ['#262e3a', '#2e3948', '#2b363b', '#2d3138', '#2a3531', '#2a2a28', '#343430', '#2f333b'],
+    otherNode: '#262b33',
+    chartBg: '#1b1e23', chartBorder: '#3c424d', boxStroke: '#3c424d',
+    text: '#dcdfe4', textSub: '#a3aab5',
+    sectorStroke: '#1b1e23', boxFillAlpha: 1,
+    accent: '#7da1cf', accentSoft: '#28303d',
+    hoverStroke: '#eef1f5',
+    centerBg: '#1f2228', centerBorder: '#3c424d', centerTitle: '#dcdfe4', centerSub: '#8a93a0', centerValue: '#9bb8dd',
+  },
 };
 
-const DIR_NEUTRALS = ['#3d5878', '#44628a', '#3c5f76', '#4f5d86', '#3f6070', '#49597e', '#44607c'];
+export function getPalette(theme) {
+  return THEME_PAL[theme === 'dark' ? 'dark' : 'light'];
+}
+
+/** 구버전 호환용 (라이트 카테고리 팔레트) */
+export const PAL = {
+  INSTALLER: THEME_PAL.light.cats.INSTALLER,
+  DISKIMAGE: THEME_PAL.light.cats.DISKIMAGE,
+  MEDIA: THEME_PAL.light.cats.MEDIA,
+  ARCHIVE: THEME_PAL.light.cats.ARCHIVE,
+  DOCUMENT: THEME_PAL.light.cats.DOCUMENT,
+  TEMP: THEME_PAL.light.cats.TEMP,
+  DEV: THEME_PAL.light.cats.DEV,
+  DEVB: THEME_PAL.light.cats.DEVB,
+  SYSTEM: THEME_PAL.light.cats.SYSTEM,
+  APPDATA: THEME_PAL.light.cats.APPDATA,
+  ORPHAN: THEME_PAL.light.cats.ORPHAN,
+  OTHER: THEME_PAL.light.cats.OTHER,
+  DIR: THEME_PAL.light.dirs[0],
+};
 
 export function hexToRgb(hex) {
   hex = String(hex || '#5a7da6').replace('#', '');
@@ -85,43 +134,47 @@ function hashStr(s) {
   return h >>> 0;
 }
 
-export function fileBaseColor(cat) {
+export function fileBaseColor(cat, theme) {
+  const p = getPalette(theme);
   cat = cat | 0;
-  if (cat & CAT.ORPHAN) return PAL.ORPHAN;
-  if (cat & CAT.DEV) return PAL.DEV;
-  if (cat & CAT.MEDIA) return PAL.MEDIA;
-  if (cat & CAT.ARCHIVE) return PAL.ARCHIVE;
-  if (cat & CAT.DOCUMENT) return PAL.DOCUMENT;
-  if (cat & CAT.INSTALLER) return PAL.INSTALLER;
-  if (cat & CAT.DISKIMAGE) return PAL.DISKIMAGE;
-  if (cat & CAT.DEVB) return PAL.DEVB;
-  if (cat & CAT.TEMP) return PAL.TEMP;
-  if (cat & CAT.SYSTEM) return PAL.SYSTEM;
-  if (cat & CAT.APPDATA) return PAL.APPDATA;
-  return PAL.OTHER;
+  if (cat & CAT.ORPHAN) return p.cats.ORPHAN;
+  if (cat & CAT.DEV) return p.cats.DEV;
+  if (cat & CAT.MEDIA) return p.cats.MEDIA;
+  if (cat & CAT.ARCHIVE) return p.cats.ARCHIVE;
+  if (cat & CAT.DOCUMENT) return p.cats.DOCUMENT;
+  if (cat & CAT.INSTALLER) return p.cats.INSTALLER;
+  if (cat & CAT.DISKIMAGE) return p.cats.DISKIMAGE;
+  if (cat & CAT.DEVB) return p.cats.DEVB;
+  if (cat & CAT.TEMP) return p.cats.TEMP;
+  if (cat & CAT.SYSTEM) return p.cats.SYSTEM;
+  if (cat & CAT.APPDATA) return p.cats.APPDATA;
+  return p.cats.OTHER;
 }
 
-export function extColor(ext, cat) {
-  const base = fileBaseColor(cat | 0);
+export function extColor(ext, cat, theme) {
+  const dark = theme === 'dark';
+  const base = fileBaseColor(cat | 0, theme);
   if (!ext) return base;
   const h = hashStr(ext);
-  const amt = ((h % 1000) / 1000 - 0.5) * 0.26;
-  return shade(base, amt);
+  const amt = (h % 1000) / 1000;
+  // 라이트: 살짝 어둡게(파스텔 안에서 구분), 다크: 살짝 밝게
+  return dark ? shade(base, amt * 0.10) : shade(base, -(amt * 0.09));
 }
 
-export function colorForNode(node) {
-  if (!node) return PAL.OTHER;
-  if (node.other) return '#33414f';
+export function colorForNode(node, theme) {
+  const p = getPalette(theme);
+  if (!node) return p.cats.OTHER;
+  if (node.other) return p.otherNode;
   const cat = node.cat | 0;
   if (node.dir) {
-    if (cat & CAT.ORPHAN) return PAL.ORPHAN;
-    if (cat & CAT.DEV) return PAL.DEV;
-    if (cat & CAT.TEMP) return PAL.TEMP;
-    if (cat & CAT.SYSTEM) return PAL.SYSTEM;
-    if (cat & CAT.APPDATA) return PAL.APPDATA;
-    return DIR_NEUTRALS[hashStr(node.name || '') % DIR_NEUTRALS.length];
+    if (cat & CAT.ORPHAN) return p.cats.ORPHAN;
+    if (cat & CAT.DEV) return p.cats.DEV;
+    if (cat & CAT.TEMP) return p.cats.TEMP;
+    if (cat & CAT.SYSTEM) return p.cats.SYSTEM;
+    if (cat & CAT.APPDATA) return p.cats.APPDATA;
+    return p.dirs[hashStr(node.name || '') % p.dirs.length];
   }
-  return extColor(node.ext, cat);
+  return extColor(node.ext, cat, theme);
 }
 
 /* ---- 안전도 ---- */
