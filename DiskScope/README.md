@@ -54,12 +54,20 @@ DiskScope/
 │  ├─ Services/AppDataMapper.cs       # 4단계 AppData↔앱 매핑, 고아 감지
 │  ├─ Services/ShellActions.cs        # 탐색기/클립보드/휴지통/CSV/드라이브/관리자 재실행
 │  └─ assets/appdata_rules.json       # 내장 룰 DB (41개 규칙, 30+ 앱·개발 캐시)
-└─ web/                               # WebView2 프론트엔드 (일반 브라우저에서도 동작)
-   ├─ index.html
-   ├─ styles.css                      # Windows 11 Fluent 다크 테마
-   ├─ app.js                          # 컨트롤러(가상 스크롤, 선택/액션 바, 브리지)
-   ├─ treemap.js                      # 공용 팔레트/포맷(DS.*) + Squarified Treemap
-   ├─ sunburst.js                     # DaisyDisk 스타일 Sunburst
+├─ web-src/                           # WebUI 소스 (esbuild 번들)
+│  ├─ package.json / package-lock.json
+│  ├─ build.mjs                       # esbuild 스크립트: src → ../web (타이밍/용량 출력)
+│  ├─ index.html                      # 템플릿 (부트 스플래시 + mock_data/app.js defer)
+│  └─ src/
+│     ├─ main.jsx / App.jsx           # React 19: 상태·데이터·키보드·바구니
+│     ├─ bridge.js / format.js / perf.js
+│     ├─ sunburst.js / treemap.js     # d3-hierarchy layout + Canvas 2D
+│     ├─ styles.css                   # 모던 다크 데스크톱 테마
+│     └─ components/                  # TopBar, ListPanel(TanStack), ChartPanel, BasketBar, ScanOverlay, ToastHost
+└─ web/                               # WebUI 산출물 (커밋됨, 일반 브라우저에서도 동작)
+   ├─ index.html / styles.css
+   ├─ app.js                          # esbuild 번들(React + TanStack Table/Virtual + d3-hierarchy)
+   ├─ treemap.js / sunburst.js        # 빌드 산출물 모듈 (window.DiskScopeTreemap / DiskScopeSunburst)
    └─ mock_data.js                    # 데모 백엔드 (C: 1TB · D: 2TB 샘플 트리 + AppData 매핑)
 ```
 
@@ -74,12 +82,13 @@ DiskScope/
 | 명령 | 동작 |
 |---|---|
 | `run.bat` | 빌드 후 실행 (기본값) |
-| `run.bat build` | 빌드만 수행 (`dotnet build DiskScope.sln -c Release -p:Platform=x64`) |
+| `run.bat build` | 빌드만 수행 (WebUI esbuild 재번들 → C++ 코어 → `dotnet build`) + 단계별 `[TIMING]` 출력 |
 | `run.bat clean` | `core\build`, `src\DiskScope.App\bin`, `src\DiskScope.App\obj` 삭제 |
 | `run.bat demo` | C++ 코어 없이 데모 데이터로 실행 |
 | `run.bat help` | 사용법 출력 |
 
 - 먼저 `dotnet --version` 으로 SDK를 확인합니다. 없으면 .NET 8 SDK 설치 안내를 출력하고 `pause` 후 종료합니다.
+- **WebUI(esbuild)**: `node`/`npm` 이 있으면 `web-src/` 에서 (node_modules 없을 때 최초 1회 `npm ci`) `node web-src/build.mjs` 로 `web/app.js·styles.css·index.html·treemap.js·sunburst.js` 를 재번들합니다(실패 시 빌드 중단). Node가 없으면 커밋된 `web/` 산출물을 그대로 사용합니다. `[TIMING] esbuild … ms`, `[SIZE] raw/min/gzip` 이 로그에 출력됩니다.
 - `cmake` 가 PATH에 있으면 `core\build` 에 `ScannerCore.dll` (Release, x64)을 먼저 빌드합니다
   (`Visual Studio 17 2022` 제너레이터, 구성 실패 시 기본 제너레이터로 재시도).
   `cmake` 가 없거나 C++ 빌드가 실패해도 **중단하지 않고**
@@ -223,20 +232,14 @@ ds_free_buffer(p) / ds_get_last_error(h)
      → 코어 트리에 `DS_CAT_ORPHAN_APPDATA` 태깅 → 스마트 필터 `고아 AppData` 로 즉시 조회.
 - 크기는 파일시스템 재순회 없이 코어 트리에서 `ds_lookup_path_info` 로 가져옵니다.
 
-### 4.6 WebUI 레이아웃
+### 4.6 WebUI 레이아웃 (v2 — Baobab + DaisyDisk 하이브리드)
 - **상단 슬림 바**: 드라이브 선택기, 즉시 검색(이름↔경로 토글), 스캔 시간·방식/파일 수/총 용량 배지, 다시 스캔, 관리자 재실행.
-- **브레드크럼 바**: 클릭으로 상위 이동, `Esc` 로도 상위.
-- **좌측 35%**: 스마트 필터 칩(`전체`, `>1GB`, `설치파일`, `임시/캐시`, `개발 캐시`, `고아 AppData`)
-  + 탭(`폴더 트리` 지연 확장 / `파일 목록` 페이징 무한 스크롤 / `AppData 앱별` 그룹·경로·안전도 배지)
-  + 32px 고정 행 가상 스크롤(수십만 행도 DOM 수십 개만 유지).
-- **우측 65%**: High-DPI `<canvas>` **Squarified Treemap ↔ Sunburst** 토글.
-  - 트리맵: 중첩 컨테이너(헤더 바 + 자식 타일), 카테고리/확장자 색상, 호버 툴팁, 클릭 선택,
-    더블클릭 줌인 시 이전 타일 → 새 타일로 사각형 모프 애니메이션(360ms).
-  - 선버스트: 중심 원(현재 노드/호버 정보), 링 1~3, 호버 시 관련 섹터만 유지, 더블클릭 확대, 중심 클릭 = 상위로.
-  - 하단 확장자 범례(Top 9) 클릭 → 해당 확장자만 강조(나머지 디밍).
-- **하단 고정 액션 바**: 선택 시에만 표시. 항목 수·총 용량·안전도 배지(안전/주의/사용자 데이터 주의) +
-  `탐색기 열기` / `경로 복사` / `CSV 내보내기` / `휴지통 이동` / `선택 해제`.
-- 다중 선택: `Ctrl`/`Meta`/`Shift` + 클릭. AppData 그룹 클릭 = 그룹의 모든 경로 선택.
+- **브레드크럼 바**: 클릭으로 상위 이동, `↑↓` 이동 · `Enter/→` 진입 · `←/Backspace` 상위 · `Space/D` 바구니 안내.
+- **좌측 52% (Baobab 테이블)**: 탭 `폴더 트리`(기본) · `큰 파일` · `앱(AppData)` · `확장자`. 4컬럼 `폴더/이름`(차트와 1:1 컬러 점 + 신뢰도/고아 배지) · `%`(막대) · `크기` · `파일 수`. TanStack Table(헤더 정렬) + TanStack Virtual(가상 스크롤).
+- **우측 48% (차트)**: 기본 **Sunburst**(`d3.partition`) ↔ **Treemap**(`d3.treemap` Squarified) 토글, High-DPI Canvas 2D. 호버 툴팁·선택/호버 하이라이트·더블클릭 줌인·중앙 원 클릭 상위 이동, 목록과 양방향 연동. 하단 확장자 범례 클릭 → 강조.
+- **하단 DaisyDisk 바구니**: 지울 항목을 담으면 `N개 항목 · X.XX GB 확보 예정` 과 안전도 배지를 표시. 칩별 ✕ 제외, `비우기`, `휴지통으로 이동`(확인 → `moveToRecycleBin` → 데모 즉시 갱신 / 네이티브 자동 재스캔).
+- **키보드(ncdu 스타일)**: `↑/↓`, `Enter/→` 진입, `←/Backspace` 상위, `d`/`Space` 담기/빼기, `Ctrl+F` 검색, `F5` 재스캔, `Esc` 해제/상위.
+- 빌드: `web-src/` → esbuild(`build.mjs`) → `web/`. 산출물은 Git에 커밋되어 Node 없이도 동작.
 
 ### 4.7 실시간 변경 감시 (`usn_watcher.cpp`, 선택)
 `UsnWatcher::Start("C:")` → `FSCTL_QUERY_USN_JOURNAL` (없으면 64MB 로 생성) → `Poll()` 이
