@@ -1,0 +1,496 @@
+{
+  "version": 1,
+  "updated": "2026-01-02",
+  "description": "DiskScope AppData 내장 룰 DB. 경로 패턴의 '*' 는 한 폴더 세그먼트 와일드카드다. safety: safe(안전·재생성) / caution(내용 확인) / data(사용자 데이터).",
+  "rules": [
+    {
+      "id": "chrome-cache",
+      "app": "Google Chrome",
+      "publisher": "Google LLC",
+      "safety": "safe",
+      "category": "browser-cache",
+      "note": "브라우저 캐시 — 삭제해도 로그인·북마크에는 영향 없음",
+      "paths": [
+        "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\Cache",
+        "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\Code Cache",
+        "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\GPUCache",
+        "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\Service Worker\\CacheStorage"
+      ]
+    },
+    {
+      "id": "edge-cache",
+      "app": "Microsoft Edge",
+      "publisher": "Microsoft Corporation",
+      "safety": "safe",
+      "category": "browser-cache",
+      "note": "브라우저 캐시 — 자동 재생성",
+      "paths": [
+        "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\Cache",
+        "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\Code Cache",
+        "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\GPUCache",
+        "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\Service Worker\\CacheStorage"
+      ]
+    },
+    {
+      "id": "firefox-cache",
+      "app": "Mozilla Firefox",
+      "publisher": "Mozilla Corporation",
+      "safety": "safe",
+      "category": "browser-cache",
+      "note": "브라우저 캐시 — 자동 재생성",
+      "paths": [
+        "%LOCALAPPDATA%\\Mozilla\\Firefox\\Profiles\\*\\cache2",
+        "%LOCALAPPDATA%\\Mozilla\\Firefox\\Profiles\\*\\startupCache",
+        "%LOCALAPPDATA%\\Mozilla\\Firefox\\Profiles\\*\\shader-cache"
+      ]
+    },
+    {
+      "id": "discord-cache",
+      "app": "Discord",
+      "publisher": "Discord Inc.",
+      "safety": "safe",
+      "category": "chat-cache",
+      "note": "앱 캐시·GPU 셰이더 캐시 — 삭제해도 설정 유지",
+      "paths": [
+        "%APPDATA%\\discord\\Cache",
+        "%APPDATA%\\discord\\Code Cache",
+        "%APPDATA%\\discord\\GPUCache",
+        "%LOCALAPPDATA%\\Discord\\Cache",
+        "%LOCALAPPDATA%\\Discord\\Code Cache",
+        "%LOCALAPPDATA%\\Discord\\GPUCache"
+      ]
+    },
+    {
+      "id": "slack-cache",
+      "app": "Slack",
+      "publisher": "Slack Technologies",
+      "safety": "safe",
+      "category": "chat-cache",
+      "note": "앱 캐시 — 재생성됨",
+      "paths": [
+        "%APPDATA%\\Slack\\Cache",
+        "%APPDATA%\\Slack\\Code Cache",
+        "%APPDATA%\\Slack\\GPUCache",
+        "%APPDATA%\\Slack\\Service Worker\\CacheStorage",
+        "%LOCALAPPDATA%\\Slack\\Cache",
+        "%LOCALAPPDATA%\\Slack\\Code Cache",
+        "%LOCALAPPDATA%\\Slack\\GPUCache"
+      ]
+    },
+    {
+      "id": "vscode",
+      "app": "Visual Studio Code",
+      "publisher": "Microsoft Corporation",
+      "safety": "caution",
+      "category": "program",
+      "note": "설치된 프로그램과 사용자 설정 — 삭제 대신 제거 프로그램 사용 권장",
+      "paths": [
+        "%LOCALAPPDATA%\\Programs\\Microsoft VS Code",
+        "%APPDATA%\\Code\\User"
+      ]
+    },
+    {
+      "id": "vscode-extensions",
+      "app": "Visual Studio Code 확장",
+      "publisher": "Microsoft Corporation",
+      "safety": "caution",
+      "category": "extensions",
+      "note": "설치된 확장 — 삭제 시 기능 손실",
+      "paths": ["%USERPROFILE%\\.vscode\\extensions"]
+    },
+    {
+      "id": "visual-studio",
+      "app": "Visual Studio",
+      "publisher": "Microsoft Corporation",
+      "safety": "caution",
+      "category": "ide-cache",
+      "note": "Visual Studio 캐시·확장·설정",
+      "paths": [
+        "%LOCALAPPDATA%\\Microsoft\\VisualStudio",
+        "%LOCALAPPDATA%\\Microsoft\\VSCommon"
+      ]
+    },
+    {
+      "id": "jetbrains-caches",
+      "app": "JetBrains IDE 캐시",
+      "publisher": "JetBrains s.r.o.",
+      "safety": "safe",
+      "category": "ide-cache",
+      "note": "IDE 캐시·색인 — 삭제 시 다음 실행에서 재색인",
+      "paths": [
+        "%LOCALAPPDATA%\\JetBrains\\*\\caches",
+        "%LOCALAPPDATA%\\JetBrains\\*\\index",
+        "%LOCALAPPDATA%\\JetBrains\\*\\tmp",
+        "%LOCALAPPDATA%\\JetBrains\\*\\compile-server"
+      ]
+    },
+    {
+      "id": "docker-desktop",
+      "app": "Docker Desktop",
+      "publisher": "Docker Inc.",
+      "safety": "caution",
+      "category": "vm-disk",
+      "note": "WSL 가상 디스크·이미지 데이터 — 삭제 전 docker system prune 권장",
+      "paths": [
+        "%LOCALAPPDATA%\\Docker",
+        "%APPDATA%\\Docker"
+      ]
+    },
+    {
+      "id": "riot-games",
+      "app": "Riot Games",
+      "publisher": "Riot Games, Inc.",
+      "safety": "caution",
+      "category": "game-data",
+      "note": "게임 클라이언트 데이터 — 설치 폴더와 별개로 남는 로그·설정",
+      "paths": [
+        "%LOCALAPPDATA%\\Riot Games",
+        "%APPDATA%\\Riot Games"
+      ]
+    },
+    {
+      "id": "steam-cache",
+      "app": "Steam",
+      "publisher": "Valve Corporation",
+      "safety": "safe",
+      "category": "game-cache",
+      "note": "셰이더·앱 캐시 — 게임 실행 시 재생성",
+      "paths": [
+        "%PROGRAMFILES(X86)%\\Steam\\steamapps\\shadercache",
+        "%PROGRAMFILES(X86)%\\Steam\\appcache",
+        "%LOCALAPPDATA%\\Steam\\htmlcache"
+      ]
+    },
+    {
+      "id": "epic-games",
+      "app": "Epic Games Launcher",
+      "publisher": "Epic Games, Inc.",
+      "safety": "caution",
+      "category": "game-data",
+      "note": "런처 캐시·웹캐시",
+      "paths": [
+        "%LOCALAPPDATA%\\EpicGamesLauncher\\Saved",
+        "%LOCALAPPDATA%\\UnrealEngine\\Common\\DerivedDataCache"
+      ]
+    },
+    {
+      "id": "nvidia-shader-cache",
+      "app": "NVIDIA 셰이더 캐시",
+      "publisher": "NVIDIA Corporation",
+      "safety": "safe",
+      "category": "gpu-cache",
+      "note": "DXCache/GLCache/OptixCache — 자동 재생성",
+      "paths": [
+        "%LOCALAPPDATA%\\NVIDIA\\DXCache",
+        "%LOCALAPPDATA%\\NVIDIA\\GLCache",
+        "%LOCALAPPDATA%\\NVIDIA\\OptixCache",
+        "%LOCALAPPDATA%\\NVIDIA Corporation\\NV_Cache"
+      ]
+    },
+    {
+      "id": "amd-shader-cache",
+      "app": "AMD 셰이더 캐시",
+      "publisher": "Advanced Micro Devices",
+      "safety": "safe",
+      "category": "gpu-cache",
+      "note": "셰이더 캐시 — 자동 재생성",
+      "paths": [
+        "%LOCALAPPDATA%\\AMD\\DxCache",
+        "%LOCALAPPDATA%\\AMD\\GLCache",
+        "%LOCALAPPDATA%\\AMD\\VkCache"
+      ]
+    },
+    {
+      "id": "d3dscache",
+      "app": "Direct3D 셰이더 캐시",
+      "publisher": "Microsoft Windows",
+      "safety": "safe",
+      "category": "gpu-cache",
+      "note": "D3DSCache — 자동 재생성",
+      "paths": ["%LOCALAPPDATA%\\D3DSCache"]
+    },
+    {
+      "id": "npm-cache",
+      "app": "npm 캐시",
+      "publisher": "OpenJS Foundation",
+      "safety": "safe",
+      "category": "dev-cache",
+      "note": "npm 패키지 캐시 — npm cache clean --force 로도 정리",
+      "paths": [
+        "%LOCALAPPDATA%\\npm-cache",
+        "%APPDATA%\\npm-cache",
+        "%APPDATA%\\npm",
+        "%USERPROFILE%\\.npm"
+      ]
+    },
+    {
+      "id": "yarn-cache",
+      "app": "Yarn 캐시",
+      "publisher": "Yarn",
+      "safety": "safe",
+      "category": "dev-cache",
+      "note": "Yarn 패키지 캐시 — 재다운로드됨",
+      "paths": [
+        "%LOCALAPPDATA%\\Yarn\\Cache",
+        "%LOCALAPPDATA%\\Yarn\\Berry\\cache"
+      ]
+    },
+    {
+      "id": "pnpm-store",
+      "app": "pnpm 저장소",
+      "publisher": "pnpm",
+      "safety": "safe",
+      "category": "dev-cache",
+      "note": "pnpm 콘텐츠 주소 저장소 — 재다운로드됨",
+      "paths": [
+        "%LOCALAPPDATA%\\pnpm\\store",
+        "%LOCALAPPDATA%\\pnpm-store"
+      ]
+    },
+    {
+      "id": "pip-cache",
+      "app": "pip 캐시",
+      "publisher": "Python Packaging Authority",
+      "safety": "safe",
+      "category": "dev-cache",
+      "note": "pip 휠·HTTP 캐시 — 재다운로드됨",
+      "paths": ["%LOCALAPPDATA%\\pip\\Cache"]
+    },
+    {
+      "id": "gradle-cache",
+      "app": "Gradle 캐시",
+      "publisher": "Gradle Inc.",
+      "safety": "safe",
+      "category": "dev-cache",
+      "note": "Gradle 의존성 캐시 — 다음 빌드 때 재다운로드",
+      "paths": [
+        "%USERPROFILE%\\.gradle\\caches",
+        "%USERPROFILE%\\.gradle\\daemon"
+      ]
+    },
+    {
+      "id": "cargo-registry",
+      "app": "Cargo 레지스트리",
+      "publisher": "Rust Foundation",
+      "safety": "safe",
+      "category": "dev-cache",
+      "note": "Rust 크레이트 소스 캐시 — 재다운로드됨",
+      "paths": [
+        "%USERPROFILE%\\.cargo\\registry",
+        "%USERPROFILE%\\.cargo\\git"
+      ]
+    },
+    {
+      "id": "nuget-packages",
+      "app": "NuGet 패키지",
+      "publisher": "Microsoft Corporation",
+      "safety": "safe",
+      "category": "dev-cache",
+      "note": "NuGet 전역 패키지·HTTP 캐시 — 복원 시 재다운로드",
+      "paths": [
+        "%USERPROFILE%\\.nuget\\packages",
+        "%LOCALAPPDATA%\\NuGet\\v3-cache"
+      ]
+    },
+    {
+      "id": "maven-repo",
+      "app": "Maven 로컬 저장소",
+      "publisher": "Apache Maven",
+      "safety": "safe",
+      "category": "dev-cache",
+      "note": ".m2 repository — 재다운로드됨",
+      "paths": ["%USERPROFILE%\\.m2\\repository"]
+    },
+    {
+      "id": "user-temp",
+      "app": "Windows 임시 폴더",
+      "publisher": "Microsoft Windows",
+      "safety": "safe",
+      "category": "temp",
+      "note": "사용자 Temp — 열려 있는 파일은 건너뛰고 삭제됨",
+      "paths": ["%LOCALAPPDATA%\\Temp"]
+    },
+    {
+      "id": "crashdumps",
+      "app": "CrashDumps (크래시 덤프)",
+      "publisher": "Microsoft Windows",
+      "safety": "safe",
+      "category": "temp",
+      "note": "앱 크래시 덤프 — 디버깅용이 아니면 삭제 가능",
+      "paths": ["%LOCALAPPDATA%\\CrashDumps"]
+    },
+    {
+      "id": "windows-inetcache",
+      "app": "Windows Internet 캐시",
+      "publisher": "Microsoft Windows",
+      "safety": "safe",
+      "category": "temp",
+      "note": "INetCache·아이콘 캐시·WebCache — 자동 재생성",
+      "paths": [
+        "%LOCALAPPDATA%\\Microsoft\\Windows\\INetCache",
+        "%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer",
+        "%LOCALAPPDATA%\\Microsoft\\Windows\\WebCache"
+      ]
+    },
+    {
+      "id": "wer-cache",
+      "app": "Windows 오류 보고",
+      "publisher": "Microsoft Windows",
+      "safety": "safe",
+      "category": "temp",
+      "note": "WER 오류 보고서·덤프",
+      "paths": [
+        "%LOCALAPPDATA%\\Microsoft\\Windows\\WER",
+        "%PROGRAMDATA%\\Microsoft\\Windows\\WER"
+      ]
+    },
+    {
+      "id": "connected-devices",
+      "app": "연결된 장치 플랫폼",
+      "publisher": "Microsoft Windows",
+      "safety": "caution",
+      "category": "system",
+      "note": "휴대폰·장치 연동 캐시·로그",
+      "paths": ["%LOCALAPPDATA%\\ConnectedDevicesPlatform"]
+    },
+    {
+      "id": "kakaotalk",
+      "app": "KakaoTalk",
+      "publisher": "Kakao Corp.",
+      "safety": "caution",
+      "category": "chat-data",
+      "note": "채팅 캐시와 설정·대화 DB가 섞여 있음 — 내용 확인 후 삭제",
+      "paths": [
+        "%LOCALAPPDATA%\\KakaoTalk",
+        "%APPDATA%\\KakaoTalk"
+      ]
+    },
+    {
+      "id": "teams-cache",
+      "app": "Microsoft Teams",
+      "publisher": "Microsoft Corporation",
+      "safety": "safe",
+      "category": "chat-cache",
+      "note": "클래식 Teams 캐시 — 재생성됨",
+      "paths": [
+        "%APPDATA%\\Microsoft\\Teams\\Cache",
+        "%APPDATA%\\Microsoft\\Teams\\Code Cache",
+        "%APPDATA%\\Microsoft\\Teams\\GPUCache"
+      ]
+    },
+    {
+      "id": "spotify",
+      "app": "Spotify",
+      "publisher": "Spotify AB",
+      "safety": "caution",
+      "category": "media-data",
+      "note": "오프라인 곡·로그인 데이터가 섞여 있음",
+      "paths": [
+        "%APPDATA%\\Spotify",
+        "%LOCALAPPDATA%\\Spotify"
+      ]
+    },
+    {
+      "id": "adobe-common",
+      "app": "Adobe 공용 데이터",
+      "publisher": "Adobe Inc.",
+      "safety": "caution",
+      "category": "app-data",
+      "note": "Adobe 앱 공용 캐시·설정",
+      "paths": [
+        "%APPDATA%\\Adobe\\Common",
+        "%LOCALAPPDATA%\\Adobe"
+      ]
+    },
+    {
+      "id": "zoom",
+      "app": "Zoom",
+      "publisher": "Zoom Video Communications",
+      "safety": "safe",
+      "category": "chat-cache",
+      "note": "Zoom 로그·캐시 — 재생성됨",
+      "paths": [
+        "%APPDATA%\\Zoom\\logs",
+        "%APPDATA%\\Zoom\\data\\tmp"
+      ]
+    },
+    {
+      "id": "obs-studio",
+      "app": "OBS Studio",
+      "publisher": "OBS Project",
+      "safety": "safe",
+      "category": "media-cache",
+      "note": "OBS 로그·크래시 리포트",
+      "paths": [
+        "%APPDATA%\\obs-studio\\logs",
+        "%APPDATA%\\obs-studio\\crashes"
+      ]
+    },
+    {
+      "id": "battle-net",
+      "app": "Battle.net",
+      "publisher": "Blizzard Entertainment",
+      "safety": "caution",
+      "category": "game-data",
+      "note": "런처 캐시·설정",
+      "paths": [
+        "%APPDATA%\\Battle.net",
+        "%LOCALAPPDATA%\\Blizzard Entertainment"
+      ]
+    },
+    {
+      "id": "ea-app",
+      "app": "EA app",
+      "publisher": "Electronic Arts",
+      "safety": "caution",
+      "category": "game-data",
+      "note": "EA 데스크톱 런처 캐시·설정",
+      "paths": ["%LOCALAPPDATA%\\Electronic Arts\\EA Desktop"]
+    },
+    {
+      "id": "ubisoft",
+      "app": "Ubisoft Connect",
+      "publisher": "Ubisoft",
+      "safety": "safe",
+      "category": "game-cache",
+      "note": "캐시·로그 — 재생성됨",
+      "paths": [
+        "%LOCALAPPDATA%\\Ubisoft Game Launcher\\cache",
+        "%LOCALAPPDATA%\\Ubisoft Game Launcher\\logs"
+      ]
+    },
+    {
+      "id": "notion",
+      "app": "Notion",
+      "publisher": "Notion Labs, Inc.",
+      "safety": "caution",
+      "category": "app-data",
+      "note": "노션 캐시·오프라인 데이터",
+      "paths": [
+        "%LOCALAPPDATA%\\Notion",
+        "%APPDATA%\\Notion"
+      ]
+    },
+    {
+      "id": "postman",
+      "app": "Postman",
+      "publisher": "Postman, Inc.",
+      "safety": "caution",
+      "category": "app-data",
+      "note": "컬렉션·히스토리·캐시가 섞여 있음",
+      "paths": ["%LOCALAPPDATA%\\Postman"]
+    },
+    {
+      "id": "unity-cache",
+      "app": "Unity 캐시",
+      "publisher": "Unity Technologies",
+      "safety": "safe",
+      "category": "gpu-cache",
+      "note": "에셋 임포트 캐시·셰이더 캐시 — 재생성됨",
+      "paths": [
+        "%LOCALAPPDATA%\\Unity\\cache",
+        "%APPDATA%\\Unity\\Asset Store-5.x"
+      ]
+    }
+  ]
+}

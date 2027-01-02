@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>DiskScope — 초고속 디스크 분석기</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ───────────── 상단 슬림 바 ───────────── -->
+  <header id="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4cc2ff"/><stop offset="1" stop-color="#7c5cff"/></linearGradient></defs><rect x="2" y="3" width="9" height="8" rx="1.6" fill="url(#lg)"/><rect x="13" y="3" width="9" height="4.5" rx="1.4" fill="#4cc2ff" opacity=".7"/><rect x="13" y="9.5" width="5" height="11.5" rx="1.4" fill="#7c5cff" opacity=".8"/><rect x="2" y="13" width="9" height="8" rx="1.6" fill="#2dd4bf" opacity=".75"/><rect x="20" y="9.5" width="2" height="11.5" rx="1" fill="#2dd4bf" opacity=".45"/></svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-name">DiskScope</div>
+        <div class="brand-sub">초고속 디스크 분석기</div>
+      </div>
+    </div>
+
+    <div class="drive-picker" title="분석할 드라이브">
+      <span class="drive-ico" aria-hidden="true">⛁</span>
+      <select id="driveSelect" aria-label="드라이브 선택"></select>
+    </div>
+
+    <div class="search-wrap">
+      <span class="search-ico" aria-hidden="true">⌕</span>
+      <input id="searchInput" type="text" placeholder="파일·폴더 즉시 검색  (Ctrl+F)" autocomplete="off" spellcheck="false" aria-label="즉시 검색">
+      <button id="searchModeBtn" class="mode-btn" title="검색 대상 전환: 이름 ↔ 전체 경로">이름</button>
+      <button id="searchClearBtn" class="clear-btn hidden" title="검색 지우기">✕</button>
+    </div>
+
+    <div class="top-badges">
+      <span class="badge" id="badgeTime" title="스캔 방식 · 소요 시간">—</span>
+      <span class="badge" id="badgeFiles" title="트리에 포함된 파일 수">—</span>
+      <span class="badge badge-strong" id="badgeSize" title="트리에 포함된 총 용량">—</span>
+      <button id="adminBtn" class="btn ghost hidden" title="관리자 권한으로 다시 실행 ($MFT 직접 스캔)">관리자 재실행</button>
+      <button id="rescanBtn" class="btn accent" title="현재 드라이브를 다시 스캔">⟳ 다시 스캔</button>
+    </div>
+  </header>
+
+  <!-- ───────────── 브레드크럼 바 ───────────── -->
+  <div id="crumbbar">
+    <span class="crumb-label">위치</span>
+    <nav id="breadcrumb" aria-label="현재 경로"></nav>
+    <span class="crumb-hint" id="crumbHint">클릭 = 선택 · 더블클릭 = 확대 · Esc = 상위 폴더</span>
+  </div>
+
+  <!-- ───────────── 본문: 좌 35% / 우 65% ───────────── -->
+  <main id="workspace">
+    <section id="left" aria-label="목록 패널">
+      <div id="chips" class="chips" role="group" aria-label="스마트 필터">
+        <button class="chip active" data-filter="all" title="모든 항목">전체</button>
+        <button class="chip" data-filter="big" title="1GB 이상 항목만">> 1 GB</button>
+        <button class="chip" data-filter="installer" title="설치 관리자·패키지 (.exe .msi .msix .appx .cab …)">설치파일</button>
+        <button class="chip" data-filter="temp" title="임시·캐시 폴더/파일 (Temp, Cache, $Recycle.Bin …)">임시/캐시</button>
+        <button class="chip" data-filter="devcache" title="개발 캐시 (node_modules, .npm, .gradle, .cargo, pip …)">개발 캐시</button>
+        <button class="chip" data-filter="orphan" title="설치 목록에 없는 AppData 잔여(고아) 폴더">고아 AppData</button>
+      </div>
+
+      <div id="tabs" class="tabs" role="tablist">
+        <button class="tab active" data-tab="tree" role="tab">폴더 트리</button>
+        <button class="tab" data-tab="files" role="tab">파일 목록</button>
+        <button class="tab" data-tab="appdata" role="tab">AppData 앱별 <span id="appdataCount" class="tab-count"></span></button>
+      </div>
+
+      <div id="listInfo" class="list-info">준비 중…</div>
+      <div id="listViewport" class="list-viewport" tabindex="0">
+        <div id="listInner"></div>
+        <div id="listLoading" class="list-loading hidden">불러오는 중…</div>
+      </div>
+    </section>
+
+    <section id="right" aria-label="시각화 패널">
+      <div id="viewHeader">
+        <div class="segmented" id="viewToggle" role="group" aria-label="시각화 전환">
+          <button class="seg active" data-view="treemap">▦ 트리맵</button>
+          <button class="seg" data-view="sunburst">◔ 선버스트</button>
+        </div>
+        <div id="viewTitle" class="view-title"></div>
+        <div class="view-hint">클릭 = 선택 · 더블클릭 = 확대</div>
+      </div>
+      <div id="canvasWrap">
+        <canvas id="viewCanvas"></canvas>
+        <div id="canvasEmpty" class="canvas-empty hidden">표시할 항목이 없습니다</div>
+        <div id="zoomUpBtn" class="zoom-up hidden" title="상위 폴더로 (Esc)">↑ 상위로</div>
+      </div>
+      <div id="legend" class="legend" aria-label="확장자 범례"></div>
+    </section>
+  </main>
+
+  <!-- ───────────── 하단 고정 액션 바 ───────────── -->
+  <footer id="actionBar" class="action-bar hidden">
+    <div class="action-summary">
+      <div class="action-main">
+        <span class="action-count" id="actionCount">0개 선택</span>
+        <span class="action-sep">·</span>
+        <span class="action-size" id="actionSize">0 B</span>
+        <span id="actionSafety" class="safety-badge safe">안전</span>
+      </div>
+      <div id="actionNames" class="action-names"></div>
+    </div>
+    <div class="action-buttons">
+      <button id="btnExplorer" class="btn" title="탐색기에서 열기 (파일은 선택 상태로)">📂 탐색기 열기</button>
+      <button id="btnCopyPath" class="btn" title="선택 항목 경로를 클립보드에 복사">⧉ 경로 복사</button>
+      <button id="btnExport" class="btn" title="선택 항목을 CSV로 내보내기">⇩ CSV 내보내기</button>
+      <button id="btnRecycle" class="btn danger" title="휴지통으로 이동 (복구 가능)">🗑 휴지통 이동</button>
+      <button id="btnClearSel" class="btn ghost" title="선택 해제 (Esc)">선택 해제</button>
+    </div>
+  </footer>
+</div>
+
+<!-- ───────────── 스캔 오버레이 ───────────── -->
+<div id="scanOverlay" class="overlay hidden">
+  <div class="scan-card">
+    <div class="scan-head">
+      <div class="scan-spinner" aria-hidden="true"></div>
+      <div>
+        <div class="scan-title" id="scanTitle">드라이브 스캔 중…</div>
+        <div class="scan-sub" id="scanSub">$MFT 직접 파싱 · NTFS 고속 경로</div>
+      </div>
+    </div>
+    <div class="scan-bar"><div class="scan-bar-fill" id="scanBarFill"></div></div>
+    <div class="scan-stats">
+      <div class="scan-percent" id="scanPercent">0%</div>
+      <div><b id="scanItems">0</b> 항목</div>
+      <div><b id="scanBytes">0 B</b> 처리</div>
+      <div><b id="scanElapsed">0.0초</b></div>
+    </div>
+    <div class="scan-path" id="scanPath">C:\</div>
+    <div class="scan-foot">
+      <button id="scanCancelBtn" class="btn ghost">스캔 취소</button>
+    </div>
+  </div>
+</div>
+
+<div id="tooltip" class="tooltip hidden" role="tooltip"></div>
+<div id="toastHost" class="toast-host" aria-live="polite"></div>
+
+<script src="mock_data.js"></script>
+<script src="treemap.js"></script>
+<script src="sunburst.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- WinRT PackageManager(UWP 패키지 매칭)를 쓰기 위해 Windows SDK TFM 사용 -->
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <Platforms>x64</Platforms>
+    <RootNamespace>DiskScope</RootNamespace>
+    <AssemblyName>DiskScope</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <SatelliteResourceLanguages>ko;en</SatelliteResourceLanguages>
+    <Version>1.0.0</Version>
+    <Product>DiskScope</Product>
+    <Description>초고속 디스크 분석기 — NTFS $MFT 직접 스캔 코어 + WPF/WebView2 UI</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- WebUI(web\*) 를 출력 폴더의 web\ 로 복사 -->
+    <Content Include="..\..\web\**\*.*" Link="web\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <!-- 내장 AppData 룰 DB -->
+    <Content Include="assets\appdata_rules.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- 네이티브 코어 (core\build\bin\Release\ScannerCore.dll 이 있으면 출력 폴더로 복사) -->
+    <None Include="..\..\core\build\bin\Release\ScannerCore.dll" Link="ScannerCore.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\core\build\bin\Release\ScannerCore.dll')" />
+  </ItemGroup>
+
+</Project>
